@@ -1679,6 +1679,7 @@ export const Application: React.FC = () => {
                               <option>КНЕДП АТ «ПУМБ»</option>
                               <option>КНЕДП АТ «УкрСиббанк»</option>
                               <option>КНЕДП АТ «Укрексімбанк»</option>
+                              <option>КНЕДП АБ «Укргазбанк» (у т.ч. хмарний «EcoSign»)</option>
                               <option>КНЕДП ТОВ «Депозит Сайн» (DepositSign)</option>
                               <option>КНЕДП АТ «Укрпошта»</option>
                               <option>КНЕДП ДП «Українські спеціальні системи» (УСС)</option>
