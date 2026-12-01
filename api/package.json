@@ -3,9 +3,10 @@
   "private": true,
   "version": "1.0.0",
   "type": "module",
-  "description": "Server-side api for the LMS portal: admin user management and email verification codes",
+  "description": "Server-side api for the LMS portal: admin user management, email verification codes and KEP signature verification",
   "scripts": {
-    "start": "node server.js"
+    "start": "node server.js",
+    "test": "node --test kep/application.test.js kep/iit-loader.test.cjs kep/library-time.test.cjs"
   },
   "engines": {
     "node": ">=20"

@@ -49,8 +49,20 @@ export interface SignatureDetails {
   signature?: string;
   certificate?: string;
   signedData?: string;
+  // 'verified' = checked by the api service (IIT library, OCSP); older rows: 'signed' | 'password_verified' | 'unverified'.
   status?: string;
   ocspStatus?: string;
+  verification?: {
+    verifiedAt?: string;
+    library?: string;
+    offline?: boolean;
+    isQSCD?: boolean;
+    certValidFrom?: string;
+    certValidTo?: string;
+    signerEdrpou?: string;
+    signerOrg?: string;
+    signerTitle?: string;
+  };
   uploaded_documents?: {
     passport?: UploadedDocument[];
     education?: UploadedDocument[];

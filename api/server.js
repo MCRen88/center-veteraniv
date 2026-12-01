@@ -2,6 +2,9 @@
 // It is the only place that holds the Supabase service_role key and the SMTP password.
 //   POST   /api/otp/send          { email, name }          -> mails a 6-digit code
 //   POST   /api/otp/verify        { email, code }          -> marks the code as verified
+//   POST   /api/applications      { signedData, signature, documents } -> verifies the KEP signature
+//                                  (IIT library, OCSP) and stores the application; returns its number
+//   POST   /api/kep/verify        { signature, file? }     -> public check of any CAdES signature (.p7s)
 //   POST   /api/admin/users       { email, password, name, role, testPermission }
 //   PATCH  /api/admin/users/:id   { name?, email?, password?, role?, testPermission? }
 //   DELETE /api/admin/users/:id
@@ -12,6 +15,11 @@ import http from 'node:http';
 import crypto from 'node:crypto';
 import { createClient } from '@supabase/supabase-js';
 import nodemailer from 'nodemailer';
+import { warmUp, verifierStatus, verifySignature, KepVerifierError } from './kep/index.js';
+import {
+  ApplicationError, parseSignedPayload, matchDocuments, signerMatchesApplicant,
+  checkSigningTime, buildSignatureDetails, normalizeSignature, describeSigner
+} from './kep/application.js';
 
 function required(name) {
   const value = process.env[name];
@@ -36,6 +44,13 @@ const CODE_TTL_MINUTES = 10;
 const MAX_VERIFY_ATTEMPTS = 5;
 const ROLES = new Set(['user', 'teacher', 'admin']);
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+// Uploaded scans travel as base64 inside the JSON body (30 MB of files -> about 40 MB of base64).
+const APPLICATION_BODY_LIMIT = 45 * 1024 * 1024;
+// Public signature check: a file up to 20 MB plus its signature, as base64.
+const VERIFY_BODY_LIMIT = 30 * 1024 * 1024;
+const VERIFY_MAX_FILE_BYTES = 20 * 1024 * 1024;
+// "1" = accept only signatures whose key is on a qualified device (QSCD), i.e. KEP in the strict sense.
+const KEP_REQUIRE_QSCD = process.env.KEP_REQUIRE_QSCD === '1';
 
 const db = createClient(SUPABASE_URL, SERVICE_ROLE_KEY, {
   auth: { persistSession: false, autoRefreshToken: false, detectSessionInUrl: false }
@@ -182,6 +197,118 @@ async function otpVerify(body) {
   return { ok: true };
 }
 
+// --- Signed applications -------------------------------------------------------
+
+// Error codes of the IIT library that mean "try again later" rather than "bad signature".
+const EU_TEMPORARY_ERRORS = new Set([0x0051 /* GET_OCSP_STATUS */, 0x0052 /* BAD_OCSP_RESPONSE */]);
+const EU_CERT_BAD_BY_OCSP = 0x0053;
+
+// Runs the IIT verification and turns library errors into user-facing HTTP errors.
+async function runVerification(data, signature) {
+  try {
+    return await verifySignature(data, signature);
+  } catch (err) {
+    if (!(err instanceof KepVerifierError)) throw err;
+    console.error('KEP verification failed:', err.code, err.euCode ?? '', err.message);
+    if (err.euCode === EU_CERT_BAD_BY_OCSP) {
+      throw new HttpError(400, 'Сертифікат підписувача недійсний (скасований або блокований) за даними OCSP КНЕДП.');
+    }
+    if (EU_TEMPORARY_ERRORS.has(err.euCode) || ['timeout', 'worker_exit', 'library_init', 'library_not_ready'].includes(err.code)) {
+      throw new HttpError(503, 'Не вдалося перевірити статус сертифіката зараз. Спробуйте за кілька хвилин.');
+    }
+    if (err.code === 'bad_format') throw new HttpError(400, 'Файл не є підписом CAdES (.p7s) або пошкоджений.');
+    if (err.code === 'data_required') throw new HttpError(400, 'Підпис окремий від даних: додайте також підписаний файл.');
+    if (err.code === 'signers_count') throw new HttpError(400, 'У файлі немає підписів.');
+    throw new HttpError(400, `Підпис не пройшов перевірку${err.message ? `: ${err.message}` : ''}.`);
+  }
+}
+
+// The signature comes from the sign widget (base64 of DER) or from a .p7s file the applicant made in
+// Дія / on id.gov.ua (base64 of the file bytes); both detached and enveloped CAdES are accepted.
+async function submitSignedApplication(body) {
+  const signedData = body.signedData;
+  if (typeof body.signature !== 'string' || body.signature.length === 0 || body.signature.length > 4 * 1024 * 1024) {
+    throw new HttpError(400, 'Відсутній або завеликий файл підпису заяви.');
+  }
+  const signature = normalizeSignature(body.signature);
+
+  const payload = parseSignedPayload(signedData);
+  const email = normalizeEmail(payload.applicant.email);
+  if (!EMAIL_RE.test(email)) throw new HttpError(400, 'Некоректна адреса email');
+  const documents = matchDocuments(payload.documents, body.documents);
+
+  // Cheap check before the expensive signature verification (the RPC checks it again atomically).
+  const hourAgo = new Date(Date.now() - 60 * 60 * 1000).toISOString();
+  const codes = await count(db.from('email_codes').select('id', { count: 'exact', head: true })
+    .eq('email', email).not('verified_at', 'is', null).is('used_at', null).gt('verified_at', hourAgo));
+  if (codes === 0) throw new HttpError(400, 'Підтвердіть email кодом з листа перед відправкою заяви.');
+
+  const result = await runVerification(Buffer.from(signedData, 'utf8'), signature);
+  if (result.signers.length !== 1) throw new HttpError(400, 'Заява має бути підписана одним підписувачем.');
+  // An enveloped signature must contain exactly this application file.
+  if (result.internal && Buffer.from(result.data || '', 'base64').toString('utf8') !== signedData) {
+    throw new HttpError(400, 'Підписаний файл не збігається з цією заявою. Підпишіть файл, завантажений на цій сторінці.');
+  }
+
+  if (result.certificate.isTimeStampAuthority) throw new HttpError(400, 'Підпис зроблено сертифікатом позначки часу, а не особистим ключем.');
+  if (KEP_REQUIRE_QSCD && !result.certificate.isQSCD) {
+    throw new HttpError(400, 'Потрібен кваліфікований електронний підпис: ключ має зберігатися на захищеному носії або в хмарному сервісі КНЕДП.');
+  }
+  if (!signerMatchesApplicant(result.signer, payload.applicant)) {
+    throw new HttpError(400, `ПІБ у сертифікаті підписувача («${result.signer.fullName || result.signer.cn}») не збігається з ПІБ у заяві.`);
+  }
+  const signedAt = checkSigningTime(result, payload);
+
+  const signatureDetails = buildSignatureDetails({
+    result, signedAt, signedData, signature, documents, verifiedAt: new Date().toISOString()
+  });
+  const a = payload.applicant;
+  const { data: number, error } = await db.rpc('submit_application', {
+    p: {
+      lname: a.lname, fname: a.fname, mname: a.mname, birthdate: a.birthdate, passport: a.passport,
+      phone: a.phone, email, level: a.level, education: a.education, experience: a.experience,
+      signature_details: signatureDetails
+    }
+  });
+  if (error || typeof number !== 'string') {
+    if (error?.message?.includes('email_not_verified')) {
+      throw new HttpError(400, 'Підтвердіть email кодом з листа перед відправкою заяви.');
+    }
+    console.error('submit_application failed:', error?.message);
+    throw new HttpError(500, 'Не вдалося зберегти заяву. Спробуйте ще раз.');
+  }
+  return {
+    ok: true,
+    appNumber: number,
+    signer: { name: signatureDetails.signerName, drfo: signatureDetails.signerDrfo, issuer: signatureDetails.issuer },
+    signedAt
+  };
+}
+
+// Public check of a signature file: who signed, when, with which certificate, and whether the
+// certificate is valid (OCSP). Nothing is stored.
+async function verifyPublic(body) {
+  if (typeof body.signature !== 'string' || body.signature.length === 0) throw new HttpError(400, 'Додайте файл підпису (.p7s).');
+  const signature = normalizeSignature(body.signature);
+  let data = null;
+  if (typeof body.file === 'string' && body.file.length > 0) {
+    data = Buffer.from(body.file, 'base64');
+    if (data.length > VERIFY_MAX_FILE_BYTES) throw new HttpError(413, 'Файл більший за 20 МБ.');
+  }
+  const result = await runVerification(data, signature);
+  return {
+    ok: true,
+    valid: true,
+    internal: result.internal,
+    contentSize: result.internal ? Buffer.from(result.data || '', 'base64').length : data?.length ?? 0,
+    content: result.internal ? result.data : null,
+    offline: result.offline,
+    certificateStatusChecked: !result.offline,
+    checkedAt: new Date().toISOString(),
+    signers: result.signers.map(describeSigner)
+  };
+}
+
 // --- Admin user management ------------------------------------------------------
 
 async function requireAdmin(req) {
@@ -295,9 +422,15 @@ const server = http.createServer(async (req, res) => {
   try {
     const path = new URL(req.url, 'http://localhost').pathname;
 
-    if (req.method === 'GET' && path === '/api/health') return send(res, 200, { ok: true });
+    if (req.method === 'GET' && path === '/api/health') return send(res, 200, { ok: true, kep: verifierStatus().status });
     if (req.method === 'POST' && path === '/api/otp/send') return send(res, 200, await otpSend(req, await readJson(req)));
     if (req.method === 'POST' && path === '/api/otp/verify') return send(res, 200, await otpVerify(await readJson(req)));
+    if (req.method === 'POST' && path === '/api/kep/verify') {
+      return send(res, 200, await verifyPublic(await readJson(req, VERIFY_BODY_LIMIT)));
+    }
+    if (req.method === 'POST' && path === '/api/applications') {
+      return send(res, 200, await submitSignedApplication(await readJson(req, APPLICATION_BODY_LIMIT)));
+    }
 
     if (req.method === 'POST' && path === '/api/admin/users') {
       await requireAdmin(req);
@@ -314,10 +447,18 @@ const server = http.createServer(async (req, res) => {
     }
     send(res, 404, { error: 'Not found' });
   } catch (err) {
-    if (err instanceof HttpError) return send(res, err.status, { error: err.message });
+    if (err instanceof HttpError || err instanceof ApplicationError) return send(res, err.status, { error: err.message });
     console.error(err);
     send(res, 500, { error: 'Внутрішня помилка сервера' });
   }
 });
 
 server.listen(PORT, () => console.log(`api listening on :${PORT}`));
+
+// Load the IIT library in the background: the first verification should not wait for it.
+if (process.env.KEP_DISABLED !== '1') {
+  warmUp()?.then(
+    () => console.log(`KEP verifier ready${verifierStatus().offline ? ' (OFFLINE test mode)' : ''}`),
+    (err) => console.error('KEP verifier failed to start:', err.message)
+  );
+}

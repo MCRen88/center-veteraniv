@@ -1,11 +1,25 @@
-import React, { useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { useAppContext } from '../context/AppContext';
 import { useNavigate } from 'react-router-dom';
-import forge from 'node-forge';
 import { escapeHtml } from '../utils/escapeHtml';
+import { apiRequest } from '../lib/api';
+import { createKepWidget, keyOwner, type KepConfirmRequest, type KepKeyCertificate, type KepWidget } from '../lib/kepWidget';
+import { buildSignedPayload } from '../lib/kepPayload';
+
+const KEP_WIDGET_PARENT_ID = 'kep-sign-widget';
+// 'file' (default): the applicant downloads the application file, signs it in a state service
+// (id.gov.ua/sign, czo.gov.ua/sign) and uploads the .p7s. 'widget': the IIT sign widget, which needs
+// the site origin registered under an ІСЕІ contract (see docs/kep-verification.md).
+const KEP_MODE: 'file' | 'widget' = import.meta.env.VITE_KEP_MODE === 'widget' ? 'widget' : 'file';
+
+const bytesToBase64 = (bytes: Uint8Array) => {
+  let binary = '';
+  for (let i = 0; i < bytes.length; i += 0x8000) binary += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
+  return btoa(binary);
+};
 
 export const Application: React.FC = () => {
-  const { state, submitApplication: submitAppDb, sendVerificationEmail, verifyEmailCode } = useAppContext();
+  const { state, sendVerificationEmail, verifyEmailCode } = useAppContext();
   const navigate = useNavigate();
 
   const [step, setStep] = useState(1);
@@ -167,7 +181,7 @@ export const Application: React.FC = () => {
     const fullName = `${formData.lname} ${formData.fname} ${formData.mname}`.trim();
     const today = getTodayUkrainianDate().formatted;
     const birthdateFormatted = formatBirthDate(formData.birthdate);
-    const signTime = signatureDetails?.timestamp || new Date().toLocaleString('uk-UA');
+    const signTime = signedAt ? new Date(signedAt).toLocaleString('uk-UA') : '—';
     const signerName = kepInfo?.name || fullName;
     const signerDrfo = kepInfo?.drfo || '—';
     const signerIssuer = kepInfo?.issuer || 'Акредитований центр сертифікації ключів';
@@ -402,7 +416,7 @@ export const Application: React.FC = () => {
               </tr>
               <tr>
                 <td class="kep-label">Статус:</td>
-                <td class="kep-val">Чинність сертифіката порталом не перевірялась</td>
+                <td class="kep-val">Підпис і чинність сертифіката (OCSP) перевірено сервером порталу</td>
               </tr>
             </table>
           </div>
@@ -416,13 +430,18 @@ export const Application: React.FC = () => {
     printWindow.document.close();
   };
 
-  // Signature States (КЕП)
-  const [kepState, setKepState] = useState<'idle' | 'reading' | 'success'>('idle');
-  const [kepAcsp, setKepAcsp] = useState('АЦСК АТ КБ «ПРИВАТБАНК»');
-  const [kepPassword, setKepPassword] = useState('');
-  const [kepFileName, setKepFileName] = useState('');
-  const [kepFileBytes, setKepFileBytes] = useState<ArrayBuffer | null>(null);
-  const [kepInfo, setKepInfo] = useState<{ name: string; drfo: string; issuer: string; verification: 'signed' | 'password_verified' | 'unverified' } | null>(null);
+  // Signature (КЕП) through the IIT sign widget; the api service verifies it on submission.
+  //   loading -> widget iframe is loading; key -> waiting for the applicant to read the key;
+  //   ready -> key read, can sign; signing; signed -> detached .p7s is ready.
+  const [kepPhase, setKepPhase] = useState<'loading' | 'key' | 'ready' | 'signing' | 'signed'>('loading');
+  const [kepInfo, setKepInfo] = useState<{ name: string; drfo: string; issuer: string } | null>(null);
+  const [kepCerts, setKepCerts] = useState<KepKeyCertificate[]>([]);
+  const [kepWidgetKey, setKepWidgetKey] = useState(0);
+  const kepWidgetRef = useRef<KepWidget | null>(null);
+  const [kepConfirm, setKepConfirm] = useState<KepConfirmRequest | null>(null);
+  // File mode: the application file given to the applicant and the name of the uploaded signature file.
+  const [kepFile, setKepFile] = useState<{ signedData: string; nonce: string; createdAt: string; fileName: string } | null>(null);
+  const [kepSignatureName, setKepSignatureName] = useState('');
 
   // Email confirmation: the code is generated, mailed and checked by the api service.
   const [emailCodeSent, setEmailCodeSent] = useState(false);
@@ -448,21 +467,11 @@ export const Application: React.FC = () => {
   };
   const [kepError, setKepError] = useState<string | null>(null);
 
-  const [isSigned, setIsSigned] = useState(false);
-  const [signatureDetails, setSignatureDetails] = useState<{
-    type: string;
-    standard: string;
-    signerName: string;
-    signerDrfo: string;
-    issuer: string;
-    serialNumber: string;
-    timestamp: string;
-    signature: string;
-    certificate: string;
-    signedData: string;
-    status: 'signed' | 'password_verified' | 'unverified';
-    ocspStatus: string;
-  } | null>(null);
+  // What was signed: the exact JSON text, its detached signature and the values that make it unique.
+  const [signed, setSigned] = useState<{ signedData: string; signature: string; nonce: string; createdAt: string } | null>(null);
+  const isSigned = signed !== null;
+  // Signing time confirmed by the server (from the signature timestamp).
+  const [signedAt, setSignedAt] = useState<string | null>(null);
 
   const handleChange = (e: React.ChangeEvent<HTMLInputElement | HTMLSelectElement>) => {
     const { name, value, type } = e.target;
@@ -507,323 +516,129 @@ export const Application: React.FC = () => {
     setStep(prev => prev - 1);
   };
 
-  // Helper to verify Sun Java KeyStore (JKS) password via SHA-1 MAC and parse X.509 certs
-  // node-forge returns UTF8String attributes as raw bytes; Ukrainian names need decoding.
-  const certAttrText = (attr: { value?: unknown; valueTagClass?: number }): string | undefined => {
-    if (typeof attr.value !== 'string') return undefined;
-    if (attr.valueTagClass !== forge.asn1.Type.UTF8) return attr.value;
-    try {
-      return forge.util.decodeUtf8(attr.value);
-    } catch {
-      return attr.value;
-    }
-  };
+  const applicantFields = () => ({
+    lname: formData.lname,
+    fname: formData.fname,
+    mname: formData.mname,
+    birthdate: formData.birthdate,
+    passport: formData.passport,
+    phone: formData.phone,
+    email: formData.email,
+    level: formData.level,
+    education: formData.education,
+    university: formData.university,
+    field: formData.field,
+    experience: formData.experience
+  });
 
-  const verifyJksKeystore = (buffer: ArrayBuffer, password: string): { isJks: boolean; certificates: forge.pki.Certificate[] } => {
-    const bytes = new Uint8Array(buffer);
-    if (bytes.length < 28) {
-      return { isJks: false, certificates: [] };
-    }
-
-    const isJks = (bytes[0] === 0xfe && bytes[1] === 0xed && bytes[2] === 0xfe && bytes[3] === 0xed) ||
-                  (bytes[0] === 0xce && bytes[1] === 0xce && bytes[2] === 0xce && bytes[3] === 0xce);
-    if (!isJks) {
-      return { isJks: false, certificates: [] };
-    }
-
-    // 1. Check password validity via SHA-1 digest
-    const contentLen = bytes.length - 20;
-    const contentBytes = bytes.subarray(0, contentLen);
-    const expectedDigest = bytes.subarray(contentLen);
-
-    const passUtf16 = new Uint8Array(password.length * 2);
-    for (let i = 0; i < password.length; i++) {
-      const code = password.charCodeAt(i);
-      passUtf16[i * 2] = (code >> 8) & 0xff;
-      passUtf16[i * 2 + 1] = code & 0xff;
-    }
-
-    const saltStr = 'Mighty Aphrodite';
-    const saltBytes = new Uint8Array(saltStr.length);
-    for (let i = 0; i < saltStr.length; i++) {
-      saltBytes[i] = saltStr.charCodeAt(i);
-    }
-
-    const combined = new Uint8Array(passUtf16.length + saltBytes.length + contentBytes.length);
-    combined.set(passUtf16, 0);
-    combined.set(saltBytes, passUtf16.length);
-    combined.set(contentBytes, passUtf16.length + saltBytes.length);
-
-    const md = forge.md.sha1.create();
-    md.update(forge.util.createBuffer(combined).getBytes());
-    const computedDigestStr = md.digest().getBytes();
-
-    let isMatch = true;
-    for (let i = 0; i < 20; i++) {
-      if (computedDigestStr.charCodeAt(i) !== expectedDigest[i]) {
-        isMatch = false;
-        break;
-      }
-    }
-
-    if (!isMatch) {
-      throw new Error('Невірний пароль захисту особистого ключа ПриватБанку (JKS). Будь ласка, перевірте розкладку клавіатури, Caps Lock та введіть пароль ще раз.');
-    }
-
-    // 2. Extract embedded X.509 certificates from JKS
-    const certificates: forge.pki.Certificate[] = [];
-    try {
-      let offset = 8;
-      const view = new DataView(buffer);
-      const entryCount = view.getInt32(offset);
-      offset += 4;
-
-      for (let e = 0; e < entryCount && offset < contentLen; e++) {
-        const tag = view.getInt32(offset);
-        offset += 4;
-        const aliasLen = view.getInt16(offset);
-        offset += 2 + aliasLen;
-        offset += 8; // timestamp
-
-        if (tag === 1) { // PrivateKeyEntry
-          const keyLen = view.getInt32(offset);
-          offset += 4 + keyLen;
-          const certCount = view.getInt32(offset);
-          offset += 4;
-          for (let c = 0; c < certCount && offset < contentLen; c++) {
-            const typeLen = view.getInt16(offset);
-            offset += 2 + typeLen;
-            const certLen = view.getInt32(offset);
-            offset += 4;
-            const certBytes = bytes.subarray(offset, offset + certLen);
-            offset += certLen;
-
-            let certBinary = '';
-            for (let b = 0; b < certBytes.length; b++) certBinary += String.fromCharCode(certBytes[b]);
-            try {
-              const certAsn1 = forge.asn1.fromDer(certBinary);
-              const cert = forge.pki.certificateFromAsn1(certAsn1);
-              certificates.push(cert);
-            } catch {
-              // Not every keystore entry carries a parsable X.509 certificate; skip it.
-            }
-          }
-        } else if (tag === 2) { // TrustedCertEntry
-          const typeLen = view.getInt16(offset);
-          offset += 2 + typeLen;
-          const certLen = view.getInt32(offset);
-          offset += 4;
-          const certBytes = bytes.subarray(offset, offset + certLen);
-          offset += certLen;
-
-          let certBinary = '';
-          for (let b = 0; b < certBytes.length; b++) certBinary += String.fromCharCode(certBytes[b]);
-          try {
-            const certAsn1 = forge.asn1.fromDer(certBinary);
-            const cert = forge.pki.certificateFromAsn1(certAsn1);
-            certificates.push(cert);
-          } catch {
-            // Skip an unparsable trusted certificate entry.
-          }
+  // Show the IIT widget on the signing step until the application is signed.
+  useEffect(() => {
+    if (KEP_MODE !== 'widget' || step !== 5 || success || isSigned) return;
+    let cancelled = false;
+    let widget: KepWidget | null = null;
+    createKepWidget(KEP_WIDGET_PARENT_ID, (request) => { if (!cancelled) setKepConfirm(request); })
+      .then((w) => {
+        if (cancelled) {
+          w.destroy();
+          return;
         }
-      }
-    } catch {
-      // A truncated keystore still yields the certificates read so far.
-    }
+        widget = w;
+        kepWidgetRef.current = w;
+        setKepPhase('key');
+        return w.readKey().then((certificates) => {
+          if (cancelled) return;
+          setKepCerts(certificates);
+          setKepInfo(keyOwner(certificates));
+          setKepPhase('ready');
+        });
+      })
+      .catch((e: unknown) => {
+        if (cancelled) return;
+        setKepError(`Не вдалося зчитати ключ у модулі підпису: ${e instanceof Error ? e.message : String(e)}`);
+        setKepPhase('key');
+      });
+    return () => {
+      cancelled = true;
+      widget?.destroy();
+      if (kepWidgetRef.current === widget) kepWidgetRef.current = null;
+      // The next widget starts from the loading state.
+      setKepPhase(prev => (prev === 'signed' ? prev : 'loading'));
+      setKepError(null);
+    };
+  }, [step, success, isSigned, kepWidgetKey]);
 
-    return { isJks: true, certificates };
-  };
-
-  const handleKepSign = () => {
-    if (kepState === 'success') return;
+  const handleKepSign = async () => {
+    const widget = kepWidgetRef.current;
+    if (!widget || kepPhase !== 'ready') return;
     setKepError(null);
+    setKepPhase('signing');
+    try {
+      const nonce = crypto.randomUUID();
+      const createdAt = new Date().toISOString();
+      const signedData = await buildSignedPayload(applicantFields(), uploadedDocs, nonce, createdAt);
+      const signature = await widget.sign(signedData, kepCerts);
+      setSigned({ signedData, signature, nonce, createdAt });
+      setFormData(prev => ({ ...prev, consent: true }));
+      setKepPhase('signed');
+    } catch (e) {
+      setKepError(`Підпис не створено: ${e instanceof Error ? e.message : String(e)}`);
+      setKepPhase('ready');
+    }
+  };
 
-    if (!kepFileName || !kepFileBytes) {
-      setKepError("Будь ласка, завантажте файл особистого ключа (напр. pb_*.jks, Key-6.dat, .pfx, .pkcs12, .zs2).");
+  // File mode, step 1: build the application file and give it to the applicant.
+  const handleDownloadApplicationFile = async () => {
+    setKepError(null);
+    try {
+      const nonce = crypto.randomUUID();
+      const createdAt = new Date().toISOString();
+      const signedData = await buildSignedPayload(applicantFields(), uploadedDocs, nonce, createdAt);
+      const fileName = `zayava-${formData.lname.trim() || 'zayavnyk'}-${createdAt.slice(0, 10)}.json`.replace(/[\\/:*?"<>|\s]+/g, '_');
+      const url = URL.createObjectURL(new Blob([signedData], { type: 'application/json' }));
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = fileName;
+      a.click();
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
+      setKepFile({ signedData, nonce, createdAt, fileName });
+      setSigned(null);
+      setKepSignatureName('');
+    } catch (e) {
+      setKepError(`Не вдалося сформувати файл заяви: ${e instanceof Error ? e.message : String(e)}`);
+    }
+  };
+
+  // File mode, step 3: read the .p7s the applicant made in a signing service.
+  const handleSignatureFile = async (file: File | undefined) => {
+    if (!file || !kepFile) return;
+    setKepError(null);
+    if (file.size > 2 * 1024 * 1024) {
+      setKepError('Файл підпису завеликий. Оберіть файл .p7s, створений для файлу заяви.');
       return;
     }
-    if (!kepPassword || kepPassword.trim().length === 0) {
-      setKepError("Будь ласка, введіть пароль захисту особистого ключа.");
-      return;
-    }
+    const bytes = new Uint8Array(await file.arrayBuffer());
+    setKepSignatureName(file.name);
+    setSigned({ signedData: kepFile.signedData, signature: bytesToBase64(bytes), nonce: kepFile.nonce, createdAt: kepFile.createdAt });
+    setFormData(prev => ({ ...prev, consent: true }));
+  };
 
-    setKepState('reading');
-
-    setTimeout(() => {
-      try {
-        const bytes = new Uint8Array(kepFileBytes);
-        let binary = '';
-        for (let i = 0; i < bytes.byteLength; i++) {
-          binary += String.fromCharCode(bytes[i]);
-        }
-        
-        let cn = `${formData.lname} ${formData.fname} ${formData.mname || ''}`.trim();
-        let drfo = formData.passport.replace(/[^0-9]/g, '');
-        // What the portal really checked: 'signed' (RSA signature made with the PKCS#12 key),
-        // 'password_verified' (JKS keystore password matched) or 'unverified'.
-        let verification: 'signed' | 'password_verified' | 'unverified' = 'unverified';
-        let certSerial = '';
-        let organization = '';
-        let certPem = '';
-        let signatureBase64 = '';
-
-        const dataToSign = JSON.stringify({
-          app_number: `ЗЯ-${new Date().getFullYear()}`,
-          lname: formData.lname,
-          fname: formData.fname,
-          mname: formData.mname,
-          birthdate: formData.birthdate,
-          passport: formData.passport,
-          phone: formData.phone,
-          email: formData.email,
-          level: formData.level,
-          education: formData.education,
-          experience: formData.experience,
-          timestamp: new Date().toISOString()
-        });
-
-        const lowerFile = kepFileName.toLowerCase();
-        const isJksFile = lowerFile.includes('.jks') || lowerFile.includes('.jsk') || lowerFile.startsWith('pb_');
-        const isPfxFile = lowerFile.endsWith('.pfx') || lowerFile.endsWith('.p12') || lowerFile.endsWith('.pkcs12');
-        const isDstuDat = lowerFile.includes('key-6') || lowerFile.endsWith('.dat') || lowerFile.endsWith('.sk');
-        const isZs2 = lowerFile.endsWith('.zs2');
-
-        // 1. JKS Validation (Java KeyStore from PrivatBank)
-        const jksResult = verifyJksKeystore(kepFileBytes, kepPassword);
-        if (jksResult.isJks) {
-          if (jksResult.certificates.length > 0) {
-            const cert = jksResult.certificates[0];
-            for (const attr of cert.subject.attributes) {
-              const val = certAttrText(attr);
-              if (typeof val === 'string') {
-                if (attr.name === 'commonName') cn = val;
-                else if (attr.name === 'serialNumber') drfo = val.replace(/[^0-9]/g, '') || drfo;
-                else if (attr.name === 'organizationName') organization = val;
-              }
-            }
-            certSerial = cert.serialNumber || '';
-            try {
-              certPem = forge.pki.certificateToPem(cert);
-            } catch {
-              // The PEM copy is informational only.
-            }
-          }
-          verification = 'password_verified';
-        } 
-        // 2. PKCS#12 / PFX Validation
-        else if (isPfxFile || (bytes[0] === 0x30 && !isDstuDat && !isZs2)) {
-          try {
-            const p12Asn1 = forge.asn1.fromDer(binary);
-            const p12 = forge.pkcs12.pkcs12FromAsn1(p12Asn1, false, kepPassword);
-            const certBags = p12.getBags({ bagType: forge.pki.oids.certBag });
-            const certBag = certBags[forge.pki.oids.certBag]?.[0];
-            
-            const keyBags = p12.getBags({ bagType: forge.pki.oids.pkcs8ShroudedKeyBag });
-            let keyBag = keyBags[forge.pki.oids.pkcs8ShroudedKeyBag]?.[0];
-            if (!keyBag) {
-              const rawKeyBags = p12.getBags({ bagType: forge.pki.oids.keyBag });
-              keyBag = rawKeyBags[forge.pki.oids.keyBag]?.[0];
-            }
-
-            if (certBag?.cert && keyBag?.key) {
-              const cert = certBag.cert as forge.pki.Certificate;
-              const privateKey = keyBag.key;
-              
-              for (const attr of cert.subject.attributes) {
-                const val = certAttrText(attr);
-                if (typeof val === 'string') {
-                  if (attr.name === 'commonName') cn = val;
-                  else if (attr.name === 'serialNumber') drfo = val.replace(/[^0-9]/g, '');
-                  else if (attr.name === 'organizationName') organization = val;
-                }
-              }
-
-              const md = forge.md.sha256.create();
-              md.update(dataToSign, 'utf8');
-              const signatureBytes = privateKey.sign(md);
-              signatureBase64 = forge.util.encode64(signatureBytes);
-              certPem = forge.pki.certificateToPem(cert);
-              certSerial = cert.serialNumber || '';
-              verification = 'signed';
-            }
-          } catch (p12Error) {
-            const msg = p12Error instanceof Error ? p12Error.message.toLowerCase() : '';
-            if (msg.includes('mac') || msg.includes('password') || msg.includes('decrypt') || isPfxFile) {
-              throw new Error('Невірний пароль захисту особистого ключа PKCS#12 (.pfx / .p12). Будь ласка, перевірте правильність пароля та спробуйте знову.', { cause: p12Error });
-            }
-            throw p12Error;
-          }
-        } 
-        // 3. Other formats (DSTU 4145: Key-6.dat, .zs2)
-        else {
-          // DSTU 4145 keys (Key-6.dat, .zs2) cannot be opened in the browser without the IIT library.
-          verification = 'unverified';
-        }
-
-        let detectedType = 'Кваліфікований електронний підпис (КЕП)';
-        let detectedStandard = 'ДСТУ 4145-2002 / PKCS#7';
-
-        if (jksResult.isJks || isJksFile) {
-          detectedType = 'JKS КЕП (ПриватБанк)';
-          detectedStandard = 'ДСТУ 4145-2002 / Java KeyStore';
-        } else if (isDstuDat) {
-          detectedType = 'Файловий КЕП ДСТУ 4145 (Key-6.dat)';
-          detectedStandard = 'ДСТУ 4145-2002 (Національний криптографічний стандарт)';
-        } else if (isZs2) {
-          detectedType = 'КЕП M.E.Doc / Сота (.zs2)';
-          detectedStandard = 'ДСТУ 4145-2002 (КНЕДП ТОВ «ЦСК «Україна»)';
-        } else if (isPfxFile) {
-          detectedType = 'КЕП PKCS#12 (RSA / X.509)';
-          detectedStandard = 'PKCS#12 / RSA (Міжнародний та державний стандарт)';
-        }
-
-        const detectedIssuer = (jksResult.isJks || isJksFile) && (!kepAcsp || kepAcsp.includes('ПРИВАТБАНК'))
-          ? 'АЦСК АТ КБ «ПРИВАТБАНК»'
-          : isDstuDat && (!kepAcsp || kepAcsp.includes('ПРИВАТБАНК'))
-          ? 'КНЕДП ДПС (Державна податкова служба України)'
-          : isZs2
-          ? 'КНЕДП ТОВ «Центр сертифікації ключів «Україна» (M.E.Doc)'
-          : (kepAcsp || organization || 'Акредитований надавач електронних довірчих послуг');
-
-
-        const details = {
-          type: detectedType,
-          standard: detectedStandard,
-          signerName: cn,
-          signerDrfo: drfo,
-          issuer: detectedIssuer,
-          serialNumber: certSerial,
-          timestamp: new Date().toLocaleString('uk-UA'),
-          signature: signatureBase64,
-          certificate: certPem,
-          signedData: dataToSign,
-          status: verification,
-          ocspStatus: 'Чинність сертифіката (TSL / OCSP) порталом не перевірялась'
-        };
-        
-        setKepState('success');
-        setIsSigned(true);
-        setFormData(prev => ({ ...prev, consent: true }));
-        setKepInfo({
-          name: cn,
-          drfo: drfo || '—',
-          issuer: detectedIssuer,
-          verification
-        });
-        setSignatureDetails(details);
-        setKepError(null);
-      } catch (err) {
-        setKepState('idle');
-        setIsSigned(false);
-        const errorMsg = (err instanceof Error && err.message) || 'Помилка зчитування або перевірки особистого ключа. Будь ласка, перевірте пароль.';
-        setKepError(errorMsg);
-      }
-    }, 600);
+  // Drop the signature and start the signing step again (another key, or the data changed).
+  const resetKepSignature = () => {
+    setKepFile(null);
+    setKepSignatureName('');
+    setSigned(null);
+    setSignedAt(null);
+    setKepConfirm(null);
+    setKepInfo(null);
+    setKepCerts([]);
+    setKepError(null);
+    setKepPhase('loading');
+    setKepWidgetKey(k => k + 1);
   };
 
   const submitApplication = async () => {
-    if (!isSigned) {
-      alert("Будь ласка, підпишіть заяву за допомогою КЕП або верифікації перед відправкою.");
+    if (!signed) {
+      alert("Будь ласка, підпишіть заяву кваліфікованим електронним підписом перед відправкою.");
       return;
     }
     if (!formData.consent) {
@@ -837,30 +652,29 @@ export const Application: React.FC = () => {
     }
 
     setIsSubmitting(true);
-
-    // The database assigns the application number (certificate is issued only after passing the test)
-    const assignedNumber = await submitAppDb({
-      lname: formData.lname,
-      fname: formData.fname,
-      mname: formData.mname,
-      birthdate: formData.birthdate,
-      passport: formData.passport,
-      phone: formData.phone,
-      email: formData.email,
-      level: formData.level,
-      education: formData.education,
-      experience: parseInt(formData.experience) || 0,
-      signature_details: {
-        ...signatureDetails,
-        uploaded_documents: uploadedDocs
+    try {
+      // The data must not change after signing: the server stores exactly what was signed.
+      const current = await buildSignedPayload(applicantFields(), uploadedDocs, signed.nonce, signed.createdAt);
+      if (current !== signed.signedData) {
+        alert("Дані заяви або документи змінилися після підписання. Підпишіть заяву ще раз.");
+        resetKepSignature();
+        return;
       }
-    });
-
-    if (assignedNumber) {
-      setAppNumber(assignedNumber);
+      // The server verifies the signature (IIT library, OCSP), checks the scans and assigns the number.
+      const res = await apiRequest<{ appNumber: string; signer: { name: string; drfo: string; issuer: string }; signedAt: string }>(
+        '/applications',
+        'POST',
+        { signedData: signed.signedData, signature: signed.signature, documents: uploadedDocs }
+      );
+      setKepInfo(res.signer);
+      setSignedAt(res.signedAt);
+      setAppNumber(res.appNumber);
       setSuccess(true);
+    } catch (e) {
+      alert("Заяву не прийнято: " + (e instanceof Error ? e.message : String(e)));
+    } finally {
+      setIsSubmitting(false);
     }
-    setIsSubmitting(false);
   };
 
   if (state.currentUser) {
@@ -1083,24 +897,6 @@ export const Application: React.FC = () => {
         .sign-info-table td:last-child {
             font-weight: 600;
         }
-
-        .kep-drop-zone {
-            border: 2px dashed #cbd5e0;
-            border-radius: 8px;
-            padding: 30px 20px;
-            text-align: center;
-            cursor: pointer;
-            transition: all 0.2s;
-            background: #f8fafc;
-            color: var(--text-muted);
-            font-weight: 500;
-        }
-
-        .kep-drop-zone:hover {
-            border-color: var(--blue);
-            background: #f0f7ff;
-            color: var(--blue);
-        }
       `}</style>
 
       <section className="container mt-5 mb-5">
@@ -1271,14 +1067,14 @@ export const Application: React.FC = () => {
                         <div style={{ fontWeight: 'bold', color: '#0f3460', fontSize: '14px', display: 'flex', alignItems: 'center', gap: '8px' }}>
                           <span>🛡️</span> КВАЛІФІКОВАНИЙ ЕЛЕКТРОННИЙ ПІДПИС (КЕП) НАКЛАДЕНО
                         </div>
-                        <span style={{ fontSize: '12px', color: '#16a34a', fontWeight: 'bold' }}>✓ СЕРТИФІКАТ ДІЙСНИЙ</span>
+                        <span style={{ fontSize: '12px', color: '#16a34a', fontWeight: 'bold' }}>✓ ПЕРЕВІРЕНО СЕРВЕРОМ</span>
                       </div>
                       <table style={{ width: '100%', fontSize: '13px', lineHeight: '1.7' }}>
                         <tbody>
                           <tr><td style={{ color: '#64748b', width: '32%' }}>Підписувач:</td><td><strong>{kepInfo?.name || `${formData.lname} ${formData.fname} ${formData.mname}`}</strong></td></tr>
                           <tr><td style={{ color: '#64748b' }}>РНОКПП (ДРФО):</td><td><strong>{kepInfo?.drfo || '—'}</strong></td></tr>
                           <tr><td style={{ color: '#64748b' }}>АЦСК Надавач:</td><td>{kepInfo?.issuer || 'Акредитований центр сертифікації ключів'}</td></tr>
-                          <tr><td style={{ color: '#64748b' }}>Час підписання:</td><td>{signatureDetails?.timestamp || new Date().toLocaleString('uk-UA')}</td></tr>
+                          <tr><td style={{ color: '#64748b' }}>Час підписання:</td><td>{signedAt ? new Date(signedAt).toLocaleString('uk-UA') : '—'}</td></tr>
                           <tr><td style={{ color: '#64748b' }}>Юридичний статус:</td><td>Прирівняно до власноручного підпису згідно Закону України «Про електронні довірчі послуги»</td></tr>
                         </tbody>
                       </table>
@@ -1618,169 +1414,153 @@ export const Application: React.FC = () => {
                     </div>
 
                     <div style={{ padding: '20px', border: '1px solid #e2e8f0', borderRadius: '8px', background: '#fff' }}>
-                      <h4 style={{ fontSize: '16px', marginBottom: '10px' }}>2. Електронний ключ заявника</h4>
-                      {kepState !== 'success' && (
-                        <div style={{ display: 'flex', flexDirection: 'column', gap: '15px' }}>
-                          <div className="form-group">
-                            <label className="form-label" style={{ fontSize: '13px' }}>
-                              Електронний ключ (файл у форматі .jks, .jsk, .dat, .pfx, .pkcs12, .zs2, .key) *
-                            </label>
-                            {kepFileName ? (
-                              <div style={{ background: '#f1f5f9', padding: '12px', borderRadius: '6px', display: 'flex', justifyContent: 'space-between', alignItems: 'center', fontSize: '14px' }}>
-                                <span>📄 {kepFileName}</span>
-                                <button type="button" className="btn btn-outline" style={{ padding: '2px 8px', fontSize: '12px' }} onClick={() => setKepFileName('')}>Змінити</button>
+                      <h4 style={{ fontSize: '16px', marginBottom: '10px' }}>2. Кваліфікований електронний підпис (КЕП)</h4>
+                      {KEP_MODE === 'file' && (
+                        <div style={{ display: 'flex', flexDirection: 'column', gap: '16px', fontSize: '14px', lineHeight: 1.55 }}>
+                          <p style={{ margin: 0 }}>
+                            Заява підписується вашим КЕП у державному сервісі підписання. Портал не отримує ваш ключ і пароль:
+                            він приймає лише готовий файл підпису і перевіряє його на сервері (підпис, сертифікат, OCSP надавача).
+                          </p>
+                          <div>
+                            <strong>Крок 1.</strong> Завантажте файл заяви. У ньому ваші дані та контрольні суми доданих документів.
+                            <div style={{ marginTop: '8px', display: 'flex', gap: '10px', flexWrap: 'wrap', alignItems: 'center' }}>
+                              <button type="button" className="btn btn-outline" onClick={handleDownloadApplicationFile}>
+                                {kepFile ? 'Завантажити файл заяви ще раз' : 'Завантажити файл заяви'}
+                              </button>
+                              {kepFile && <span style={{ color: '#475569', overflowWrap: 'anywhere' }}>{kepFile.fileName}</span>}
+                            </div>
+                          </div>
+                          <div>
+                            <strong>Крок 2.</strong> Підпишіть цей файл на{' '}
+                            <a href="https://id.gov.ua/sign" target="_blank" rel="noopener noreferrer">id.gov.ua/sign</a> або{' '}
+                            <a href="https://czo.gov.ua/sign" target="_blank" rel="noopener noreferrer">czo.gov.ua/sign</a>.
+                            Підійде будь-який КЕП: файловий ключ, токен, Дія.Підпис чи інший хмарний підпис.
+                            Оберіть формат <strong>CAdES</strong>: підпис окремим файлом або дані й підпис в одному файлі.
+                            Не змінюйте вміст файлу заяви до підписання.
+                          </div>
+                          <div>
+                            <strong>Крок 3.</strong> Додайте отриманий файл підпису (<code>.p7s</code>).
+                            <div style={{ marginTop: '8px' }}>
+                              <input
+                                type="file"
+                                accept=".p7s,.p7m,.sig,application/pkcs7-signature"
+                                disabled={!kepFile}
+                                aria-label="Файл підпису заяви (.p7s)"
+                                onChange={(e) => { void handleSignatureFile(e.target.files?.[0]); e.target.value = ''; }}
+                              />
+                              {!kepFile && <div style={{ color: '#64748b', fontSize: '13px', marginTop: '4px' }}>Спершу завантажте файл заяви (крок 1).</div>}
+                            </div>
+                          </div>
+                          {isSigned && (
+                            <div className="sign-success-badge">
+                              <div style={{ fontSize: '28px', color: '#2cbd72' }}>✓</div>
+                              <div style={{ flexGrow: 1 }}>
+                                <div style={{ fontWeight: 'bold', color: '#14532d', fontSize: '15px', overflowWrap: 'anywhere' }}>
+                                  Файл підпису додано: {kepSignatureName}
+                                </div>
+                                <div style={{ fontSize: '13px', color: '#166534', marginTop: '4px' }}>
+                                  Сервер перевірить підпис під час відправлення заяви. Не закривайте цю сторінку до відправлення.
+                                </div>
                               </div>
-                            ) : (
-                              <div className="kep-drop-zone" onClick={() => {
-                                const input = document.createElement('input');
-                                input.type = 'file';
-                                input.accept = '.jks,.jsk,.dat,.pfx,.p12,.pkcs12,.key,.zs2,.sk,*';
-                                input.onchange = (e) => {
-                                  const file = (e.target as HTMLInputElement).files?.[0];
-                                  if (file) {
-                                    setKepFileName(file.name);
-                                    const lowerName = file.name.toLowerCase();
-                                    if (lowerName.includes('.jks') || lowerName.includes('.jsk') || lowerName.startsWith('pb_')) {
-                                      setKepAcsp('АЦСК АТ КБ «ПРИВАТБАНК»');
-                                    } else if (lowerName.includes('key-6') || lowerName.endsWith('.dat')) {
-                                      setKepAcsp('КНЕДП ДПС (Державна податкова служба України)');
-                                    } else if (lowerName.endsWith('.zs2') || lowerName.endsWith('.sk')) {
-                                      setKepAcsp('КНЕДП ТОВ «Центр сертифікації ключів «Україна»');
-                                    }
-                                    const reader = new FileReader();
-                                    reader.onload = (ev) => {
-                                      if (ev.target?.result instanceof ArrayBuffer) {
-                                        setKepFileBytes(ev.target.result);
-                                      }
-                                    };
-                                    reader.readAsArrayBuffer(file);
-                                  }
-                                };
-                                input.click();
-                              }}>
-                                Перетягніть файл ключа сюди або натисніть для вибору (.jks, Key-6.dat, .pfx, .zs2)
-                              </div>
-                            )}
-                          </div>
-
-                          <div className="form-group">
-                            <label className="form-label" style={{ fontSize: '13px' }}>Кваліфікований надавач електронних довірчих послуг (АЦСК) *</label>
-                            <select className="form-control" value={kepAcsp} onChange={(e) => setKepAcsp(e.target.value)}>
-                              <option>АЦСК АТ КБ «ПРИВАТБАНК»</option>
-                              <option>КНЕДП ДПС (Державна податкова служба України)</option>
-                              <option>КНЕДП Дія (ДП «Дія» / Мінцифри — Дія.Підпис)</option>
-                              <option>КНЕДП ДП «Національні інформаційні системи» (НАІС / Мін'юст)</option>
-                              <option>КНЕДП ТОВ «Центр сертифікації ключів «Україна» (M.E.Doc / Сота)</option>
-                              <option>КНЕДП «Вчасно.КЕП» (ТОВ «Вчасно Сервіс»)</option>
-                              <option>КНЕДП МВС України</option>
-                              <option>КНЕДП Генерального штабу Збройних Сил України (Військовий КЕП)</option>
-                              <option>КНЕДП Державної казначейської служби України</option>
-                              <option>КНЕДП АТ «Ощадбанк»</option>
-                              <option>КНЕДП АТ «ПУМБ»</option>
-                              <option>КНЕДП АТ «УкрСиббанк»</option>
-                              <option>КНЕДП АТ «Укрексімбанк»</option>
-                              <option>КНЕДП АБ «Укргазбанк» (у т.ч. хмарний «EcoSign»)</option>
-                              <option>КНЕДП ТОВ «Депозит Сайн» (DepositSign)</option>
-                              <option>КНЕДП АТ «Укрпошта»</option>
-                              <option>КНЕДП ДП «Українські спеціальні системи» (УСС)</option>
-                              <option>Інший кваліфікований надавач електронних довірчих послуг (КНЕДП)</option>
-                            </select>
-                          </div>
-
-                          <div className="form-group">
-                            <label className="form-label" style={{ fontSize: '13px' }}>
-                              Пароль захисту особистого ключа *
-                            </label>
-                            <input 
-                              type="password" 
-                              className="form-control" 
-                              placeholder="Введіть пароль від файлу ключа"
-                              value={kepPassword}
-                              onChange={(e) => {
-                                setKepPassword(e.target.value);
-                                if (kepError) setKepError(null);
-                              }}
-                              onKeyDown={(e) => {
-                                if (e.key === 'Enter') {
-                                  e.preventDefault();
-                                  handleKepSign();
-                                }
-                              }}
-                            />
-                          </div>
-
-                          {kepError && (
-                            <div style={{ background: '#fef2f2', border: '1px solid #fecaca', color: '#991b1b', borderRadius: '8px', padding: '12px 16px', fontSize: '13.5px' }}>
-                              <strong>⚠️ Помилка автентифікації ключа:</strong>
-                              <div style={{ marginTop: '4px', lineHeight: '1.4' }}>{kepError}</div>
                             </div>
                           )}
-
-                          <button 
-                            type="button" 
-                            className="btn btn-primary" 
-                            onClick={handleKepSign} 
-                            disabled={kepState === 'reading'}
-                            style={{ alignSelf: 'flex-start', marginTop: '10px' }}
-                          >
-                            {kepState === 'reading' ? (
-                              <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
-                                <div className="spinner-border spinner-border-sm" role="status"></div>
-                                <span>Перевірка пароля та зчитування сертифікатів...</span>
-                              </div>
-                            ) : (
-                              'Зчитати та підписати КЕП'
-                            )}
-                          </button>
+                          {kepError && (
+                            <div role="alert" style={{ background: '#fef2f2', border: '1px solid #fecaca', color: '#991b1b', borderRadius: '8px', padding: '12px 16px', fontSize: '13.5px', lineHeight: 1.4 }}>
+                              {kepError}
+                            </div>
+                          )}
+                        </div>
+                      )}
+                      {KEP_MODE === 'widget' && !isSigned && (
+                        <div style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
+                          <p style={{ margin: 0, fontSize: '14px', lineHeight: 1.5 }}>
+                            Оберіть свого надавача (КНЕДП) і зчитайте ключ у формі нижче: файловий ключ, токен або хмарний КЕП
+                            (Дія.Підпис, SmartID, Вчасно, DepositSign, EcoSign тощо). Ключ і пароль обробляє модуль підпису АТ «ІІТ»,
+                            портал їх не отримує. Після відправлення сервер перевіряє підпис і чинність сертифіката.
+                          </p>
+                          {kepPhase === 'loading' && (
+                            <div style={{ display: 'flex', alignItems: 'center', gap: '8px', fontSize: '14px', color: '#475569' }}>
+                              <div className="spinner-border spinner-border-sm" role="status"></div>
+                              <span>Завантаження модуля підпису…</span>
+                            </div>
+                          )}
+                          {(kepPhase === 'ready' || kepPhase === 'signing') && kepInfo && (
+                            <div style={{ background: '#f1f5f9', padding: '12px 14px', borderRadius: '6px', fontSize: '14px', lineHeight: 1.6 }}>
+                              Зчитано ключ: <strong>{kepInfo.name || '—'}</strong>
+                              {kepInfo.drfo && <> · РНОКПП {kepInfo.drfo}</>}
+                              {kepInfo.issuer && <><br />Надавач: {kepInfo.issuer}</>}
+                            </div>
+                          )}
+                          <div
+                            key={kepWidgetKey}
+                            id={KEP_WIDGET_PARENT_ID}
+                            style={{ width: '100%', height: kepPhase === 'ready' || kepPhase === 'signing' ? '0' : '620px', overflow: 'hidden' }}
+                          />
+                          {kepConfirm && (
+                            <div role="status" style={{ display: 'flex', gap: '16px', alignItems: 'center', flexWrap: 'wrap', background: '#f8fafc', border: '1px solid #e2e8f0', borderRadius: '8px', padding: '12px 16px', fontSize: '14px', lineHeight: 1.5 }}>
+                              {kepConfirm.qrImage && (
+                                <a href={kepConfirm.url} target="_blank" rel="noopener noreferrer">
+                                  <img src={`data:image/bmp;base64,${kepConfirm.qrImage}`} alt="QR-код для підтвердження підпису" width={180} height={180} style={{ background: '#fff', padding: '8px' }} />
+                                </a>
+                              )}
+                              <span>
+                                Підтвердіть підписання в застосунку {kepConfirm.mobileAppName || 'вашого надавача'}: відскануйте QR-код
+                                {kepConfirm.url && <> або <a href={kepConfirm.url} target="_blank" rel="noopener noreferrer">відкрийте посилання</a></>}.
+                              </span>
+                            </div>
+                          )}
+                          {kepError && (
+                            <div role="alert" style={{ background: '#fef2f2', border: '1px solid #fecaca', color: '#991b1b', borderRadius: '8px', padding: '12px 16px', fontSize: '13.5px', lineHeight: 1.4 }}>
+                              {kepError}
+                            </div>
+                          )}
+                          {(kepPhase === 'ready' || kepPhase === 'signing') && (
+                            <div style={{ display: 'flex', gap: '10px', flexWrap: 'wrap' }}>
+                              <button type="button" className="btn btn-primary" onClick={handleKepSign} disabled={kepPhase === 'signing'}>
+                                {kepPhase === 'signing' ? 'Накладання підпису…' : 'Підписати заяву'}
+                              </button>
+                              <button type="button" className="btn btn-outline" onClick={resetKepSignature} disabled={kepPhase === 'signing'}>
+                                Обрати інший ключ
+                              </button>
+                            </div>
+                          )}
                         </div>
                       )}
 
-                      {kepState === 'success' && kepInfo && (
+                      {KEP_MODE === 'widget' && isSigned && (
                         <div className="sign-success-badge">
                           <div style={{ fontSize: '28px', color: '#2cbd72' }}>✓</div>
                           <div style={{ flexGrow: 1 }}>
                             <div style={{ fontWeight: 'bold', color: '#14532d', fontSize: '15px' }}>
-                              {kepInfo.verification === 'signed' ? 'Заяву підписано ключем заявника' : kepInfo.verification === 'password_verified' ? 'Пароль ключа підтверджено' : 'Файл ключа додано до заяви'}
+                              Заяву підписано. Перевірка підпису відбудеться під час відправлення.
                             </div>
                             <table className="sign-info-table">
                               <tbody>
                                 <tr>
                                   <td>Підписувач:</td>
-                                  <td>{kepInfo.name}</td>
+                                  <td>{kepInfo?.name || '—'}</td>
                                 </tr>
                                 <tr>
-                                  <td>ДРФО (ІПН):</td>
-                                  <td>{kepInfo.drfo}</td>
+                                  <td>РНОКПП:</td>
+                                  <td>{kepInfo?.drfo || '—'}</td>
                                 </tr>
                                 <tr>
-                                  <td>АЦСК надавач:</td>
-                                  <td>{kepInfo.issuer}</td>
+                                  <td>Надавач:</td>
+                                  <td>{kepInfo?.issuer || '—'}</td>
                                 </tr>
                                 <tr>
-                                  <td>Статус сертифіката:</td>
-                                  <td>Чинність сертифіката порталом не перевірялась</td>
-                                </tr>
-                                <tr>
-                                  <td>Перевірка порталом:</td>
-                                  <td>{kepInfo.verification === 'signed' ? 'Створено підпис RSA (PKCS#12)' : kepInfo.verification === 'password_verified' ? 'Пароль сховища JKS вірний, підпис не створювався' : 'Ключ формату ДСТУ 4145 порталом не відкривався'}</td>
+                                  <td>Формат:</td>
+                                  <td>CAdES-X Long, відокремлений підпис</td>
                                 </tr>
                               </tbody>
                             </table>
-                            <button 
-                              type="button" 
-                              className="btn btn-outline" 
-                              style={{ marginTop: '10px', padding: '2px 8px', fontSize: '12px', color: '#166534', borderColor: '#bbf7d0' }} 
-                              onClick={() => {
-                                setKepState('idle');
-                                setIsSigned(false);
-                                setKepFileName('');
-                                setKepFileBytes(null);
-                                setKepPassword('');
-                                setKepInfo(null);
-                                setSignatureDetails(null);
-                              }}
+                            <button
+                              type="button"
+                              className="btn btn-outline"
+                              style={{ marginTop: '10px', padding: '2px 8px', fontSize: '12px', color: '#166534', borderColor: '#bbf7d0' }}
+                              onClick={resetKepSignature}
                             >
-                              Змінити або підписати іншим ключем
+                              Підписати іншим ключем
                             </button>
                           </div>
                         </div>

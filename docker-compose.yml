@@ -84,8 +84,9 @@ services:
       PG_META_DB_USER: postgres
       PG_META_DB_PASSWORD: ${POSTGRES_PASSWORD}
 
-  # Server-side api: admin user management and email verification codes.
-  # Holds SERVICE_ROLE_KEY and the SMTP password; nginx proxies /api/admin and /api/otp here.
+  # Server-side api: admin user management, email verification codes and KEP signature verification.
+  # Holds SERVICE_ROLE_KEY and the SMTP password; nginx proxies /api/admin, /api/otp and /api/applications here.
+  # The image downloads the IIT signature library at build time (api/Dockerfile).
   api:
     build: ./api
     container_name: supabase-api-lms
@@ -101,5 +102,9 @@ services:
       SMTP_USER: ${SMTP_USER}
       SMTP_PASS: ${SMTP_PASS}
       MAIL_FROM_NAME: ${MAIL_FROM_NAME:-Кваліфікаційний центр КЗ «ЗОІППО» ЗОР}
+      # Trusted КНЕДП list: /app/vendor/iit/data (production) or /app/vendor/iit/data-test (IIT test CA).
+      KEP_DATA_DIR: ${KEP_DATA_DIR:-/app/vendor/iit/data}
+      # 1 = accept only keys on a qualified device (QSCD); 0 = also accept file keys with a qualified certificate.
+      KEP_REQUIRE_QSCD: ${KEP_REQUIRE_QSCD:-0}
     depends_on:
       - kong

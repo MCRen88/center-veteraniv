@@ -6,9 +6,11 @@ export default defineConfig({
   plugins: [react()],
   server: {
     proxy: {
-      // Local api service (api/server.js): admin user management and email codes
+      // Local api service (api/server.js): admin user management, email codes and signed applications
       '/api/admin': { target: process.env.API_DEV_URL || 'http://localhost:8787', changeOrigin: true },
       '/api/otp': { target: process.env.API_DEV_URL || 'http://localhost:8787', changeOrigin: true },
+      '/api/applications': { target: process.env.API_DEV_URL || 'http://localhost:8787', changeOrigin: true },
+      '/api/kep': { target: process.env.API_DEV_URL || 'http://localhost:8787', changeOrigin: true },
       '/api/tts': {
         target: 'https://translate.google.com',
         changeOrigin: true,

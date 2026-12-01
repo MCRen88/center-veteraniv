@@ -23,6 +23,8 @@ interface ApplicationSignatureDetails {
   signerName?: string;
   signerDrfo?: string;
   issuer?: string;
+  status?: string;
+  verification?: { offline?: boolean };
   timestamp?: string;
   uploaded_documents?: {
     other?: unknown[];
@@ -297,7 +299,13 @@ export const printOfficialApplication = (app: Application | null): void => {
   const signerName = sig?.certificateDetails?.subject?.CN || sig?.signerName || fullName;
   const signerDrfo = sig?.certificateDetails?.subject?.serialNumber || sig?.signerDrfo || '—';
   const signerIssuer = sig?.certificateDetails?.issuer?.CN || sig?.issuer || 'Акредитований надавач електронних довірчих послуг';
-  const signTime = sig?.timestamp || appDate;
+  // Server-verified signatures store the signing time as ISO; older rows store a display string.
+  const signTime = sig?.status === 'verified' && sig.timestamp ? new Date(sig.timestamp).toLocaleString('uk-UA') : (sig?.timestamp || appDate);
+  const signStatus = sig?.status === 'verified'
+    ? (sig.verification?.offline
+      ? 'Підпис перевірено сервером порталу без OCSP (тестовий режим)'
+      : 'Підпис і чинність сертифіката (OCSP) перевірено сервером порталу')
+    : 'Чинність сертифіката порталом не перевірялась';
 
   const uploadedDocs = sig?.uploaded_documents || {};
   const hasOtherDocs = Boolean(uploadedDocs.other && uploadedDocs.other.length > 0);
@@ -530,7 +538,7 @@ export const printOfficialApplication = (app: Application | null): void => {
               </tr>
               <tr>
                 <td class="kep-label">Статус:</td>
-                <td class="kep-val">Чинність сертифіката порталом не перевірялась</td>
+                <td class="kep-val">${escapeHtml(signStatus)}</td>
               </tr>
             </table>
           </div>

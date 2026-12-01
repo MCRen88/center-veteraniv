@@ -1854,6 +1854,66 @@ export const AdminDashboard: React.FC = () => {
                 );
               }
 
+              // Since 2026-12 the api service verifies the signature (IIT library, OCSP) before it stores the application.
+              if (sigDetails.status === 'verified') {
+                const v = sigDetails.verification || {};
+                const fmt = (value?: string) => (value ? new Date(value).toLocaleString('uk-UA') : '—');
+                const download = (content: BlobPart, name: string, type: string) => {
+                  const url = URL.createObjectURL(new Blob([content], { type }));
+                  const a = document.createElement('a');
+                  a.href = url;
+                  a.download = name;
+                  a.click();
+                  setTimeout(() => URL.revokeObjectURL(url), 1000);
+                };
+                const base = `zayava-${String(selectedApp.app_number || selectedApp.id).replace(/[^\p{L}\d-]/gu, '_')}`;
+                const downloadSignature = () => {
+                  const binary = atob(String(sigDetails.signature || ''));
+                  const bytes = Uint8Array.from(binary, (c) => c.charCodeAt(0));
+                  download(bytes, `${base}.json.p7s`, 'application/pkcs7-signature');
+                };
+                const rows: [string, React.ReactNode][] = [
+                  ['Підписувач:', <strong>{sigDetails.signerName}</strong>],
+                  ['РНОКПП:', <strong>{sigDetails.signerDrfo || '—'}</strong>],
+                  ['Надавач (КНЕДП):', sigDetails.issuer],
+                  ['Тип підпису:', sigDetails.type],
+                  ['Формат:', sigDetails.standard],
+                  ['Серійний номер сертифіката:', <span style={{ fontFamily: 'monospace', fontSize: '12px' }}>{sigDetails.serialNumber}</span>],
+                  ['Сертифікат чинний:', `${fmt(v.certValidFrom)} — ${fmt(v.certValidTo)}`],
+                  ['Час підписання (позначка часу):', fmt(sigDetails.timestamp)],
+                  ['Перевірено сервером:', fmt(v.verifiedAt)],
+                  ['Статус сертифіката:', sigDetails.ocspStatus]
+                ];
+                return (
+                  <div style={{ background: v.offline ? '#fffbeb' : '#f0fdf4', border: `1px solid ${v.offline ? '#fde68a' : '#bbf7d0'}`, borderRadius: '8px', padding: '16px 20px', marginBottom: '25px', color: v.offline ? '#78350f' : '#14532d' }}>
+                    <span className="badge" style={{ background: v.offline ? '#f59e0b' : '#16a34a', color: 'white', padding: '5px 10px', borderRadius: '5px', fontSize: '11.5px', fontWeight: 'bold' }}>
+                      {v.offline ? '⚠️ Перевірено без OCSP (тестовий режим)' : '✓ Підпис перевірено сервером порталу'}
+                    </span>
+                    <table style={{ width: '100%', fontSize: '13px', marginTop: '12px' }}>
+                      <tbody>
+                        {rows.map(([label, value]) => (
+                          <tr key={label}>
+                            <td style={{ opacity: 0.8, width: '38%', padding: '4px 0', verticalAlign: 'top' }}>{label}</td>
+                            <td style={{ padding: '4px 0' }}>{value}</td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                    <div style={{ display: 'flex', gap: '10px', flexWrap: 'wrap', marginTop: '12px' }}>
+                      <button type="button" className="btn btn-outline" style={{ fontSize: '12.5px', padding: '4px 10px' }} onClick={() => download(String(sigDetails.signedData || ''), `${base}.json`, 'application/json')}>
+                        Підписані дані (.json)
+                      </button>
+                      <button type="button" className="btn btn-outline" style={{ fontSize: '12.5px', padding: '4px 10px' }} onClick={downloadSignature}>
+                        Підпис (.p7s)
+                      </button>
+                    </div>
+                    <p style={{ fontSize: '12px', margin: '10px 0 0', lineHeight: 1.4 }}>
+                      Для незалежної перевірки завантажте обидва файли на id.gov.ua/verifyeu (дані + окремий підпис).
+                    </p>
+                  </div>
+                );
+              }
+
               const isAlternative = sigDetails.type === 'ID-паспорт + Селфі + Email-OTP' || sigDetails.type === 'ID-паспорт + Селфі + OTP';
 
               // Only an RSA signature checked against the attached certificate counts as verified.
@@ -2080,8 +2140,8 @@ export const AdminDashboard: React.FC = () => {
                       </tr>
                       <tr>
                         <td style={{ color: verified ? '#166534' : '#b45309', opacity: 0.8, padding: '4px 0' }}>Цілісність підписаних даних:</td>
-                        <td style={{ color: '#16a34a', fontWeight: 'bold', padding: '4px 0' }}>
-                          ✓ Підтверджено (SHA-256 Digest відповідає даним заяви)
+                        <td style={{ color: verified ? '#16a34a' : '#b45309', fontWeight: 'bold', padding: '4px 0' }}>
+                          {verified ? '✓ Підтверджено (SHA-256 Digest відповідає даним заяви)' : 'Не перевірялась'}
                         </td>
                       </tr>
                     </tbody>

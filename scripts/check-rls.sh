@@ -37,7 +37,8 @@ expect "гість не бачить профілів"              '200|401|403
 expect "гість не бачить відповідей тесту"      '200|401|403' '"correct"' "$API_URL/rest/v1/questions?select=correct&limit=1"
 expect "гість не додає кейси"                  '401|403' '' -X POST "$API_URL/rest/v1/cases" -d '{"title":"x"}'
 expect "гість не пише заяву напряму"           '401|403' '' -X POST "$API_URL/rest/v1/applications" -d '{"lname":"x"}'
-expect "заява без підтвердженого email відхиляється" '400|401|403' '' -X POST "$API_URL/rest/v1/rpc/submit_application" -d '{"p":{"lname":"x","fname":"y","birthdate":"2000-01-01","phone":"1","email":"rls-check@example.invalid"}}'
+# Since migration 014 only the api service (service_role) may call submit_application.
+expect "гість не викликає submit_application напряму" '401|403|404' '' -X POST "$API_URL/rest/v1/rpc/submit_application" -d '{"p":{"lname":"x","fname":"y","birthdate":"2000-01-01","phone":"1","email":"rls-check@example.invalid"}}'
 expect "самореєстрація вимкнена"              '400|403|422' '' -X POST "$API_URL/auth/v1/signup" -d '{"email":"rls-check@example.invalid","password":"Rls-check-123456"}'
 
 # HTTP checks above pass trivially on empty tables, so also check the catalog:

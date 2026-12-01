@@ -90,7 +90,6 @@ interface AppContextType {
   stopImpersonating: () => void;
   // User Actions
   saveTestScore: (score: Omit<TestScore, 'id' | 'created_at' | 'user_id'> & { details?: TestDetails }) => Promise<TestScore | null>;
-  submitApplication: (app: Omit<Application, 'id' | 'created_at' | 'status' | 'app_number' | 'email_verified'>) => Promise<string | null>;
   loadApplicationDetails: (id: string) => Promise<Application | null>;
   updateApplicationStatus: (id: string, status: 'pending' | 'approved' | 'rejected') => Promise<void>;
   deleteApplication: (id: string) => Promise<boolean>;
@@ -567,15 +566,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     return null;
   };
 
-  // Returns the application number assigned by the database, or null on error.
-  const submitApplication = async (app: Omit<Application, 'id' | 'created_at' | 'status' | 'app_number' | 'email_verified'>) => {
-    const { data, error } = await supabase.rpc('submit_application', { p: app });
-    if (error || typeof data !== 'string') {
-      alert("Помилка подачі заяви: " + dbErrorMessage(error?.message));
-      return null;
-    }
-    return data;
-  };
+  // Applications are submitted through the api service (POST /api/applications), which verifies
+  // the KEP signature; submit_application() is callable only with service_role (migration 014).
 
   const loadApplicationDetails = async (id: string) => {
     const { data, error } = await supabase.from('applications').select('*').eq('id', id).single();
@@ -769,7 +761,6 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       impersonateUser, 
       stopImpersonating, 
       saveTestScore, 
-      submitApplication, 
       updateApplicationStatus, 
       deleteApplication,
       addQuestion, 
