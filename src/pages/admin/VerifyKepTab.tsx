@@ -24,7 +24,10 @@ interface VerifiedSigner {
 
 interface VerifyResponse {
   valid: boolean;
+  container?: string;
   internal: boolean;
+  contentName?: string | null;
+  references?: string[] | null;
   contentSize: number;
   content: string | null;
   offline: boolean;
@@ -78,7 +81,7 @@ export const VerifyKepTab: React.FC = () => {
     const url = URL.createObjectURL(new Blob([bytes]));
     const a = document.createElement('a');
     a.href = url;
-    a.download = signatureFile.name.replace(/\.(p7s|p7m|sig)$/i, '') || 'signed-data';
+    a.download = result.contentName || signatureFile.name.replace(/\.(p7s|p7m|sig|asice|asics|sce|scs)$/i, '') || 'signed-data';
     a.click();
     setTimeout(() => URL.revokeObjectURL(url), 1000);
   };
@@ -88,22 +91,22 @@ export const VerifyKepTab: React.FC = () => {
       <div className="card" style={{ padding: '24px' }}>
         <h3 className="mb-2">Перевірка електронного підпису</h3>
         <p className="text-muted mb-4" style={{ lineHeight: 1.5, fontSize: '14px' }}>
-          Перевірте файл, підписаний кваліфікованим електронним підписом (формат CAdES, файл <code>.p7s</code>).
+          Перевірте файл, підписаний кваліфікованим електронним підписом: <strong>CAdES</strong> (<code>.p7s</code>) або <strong>ASiC-E / ASiC-S</strong> (<code>.asice</code>, <code>.asics</code>).
           Файли не зберігаються на порталі.
         </p>
 
         <div className="form-group">
-          <label className="form-label" htmlFor="verify-signature">Файл підпису (.p7s) *</label>
+          <label className="form-label" htmlFor="verify-signature">Файл підпису (.p7s, .asice, .asics) *</label>
           <input
             id="verify-signature"
             type="file"
             className="form-control"
-            accept=".p7s,.p7m,.sig,application/pkcs7-signature"
+            accept=".p7s,.p7m,.sig,.asice,.asics,.sce,.scs,application/pkcs7-signature,application/vnd.etsi.asic-e+zip,application/vnd.etsi.asic-s+zip"
             onChange={(e) => { setSignatureFile(e.target.files?.[0] ?? null); setResult(null); setError(null); }}
           />
         </div>
         <div className="form-group">
-          <label className="form-label" htmlFor="verify-data">Підписаний файл (якщо підпис збережено окремо від даних)</label>
+          <label className="form-label" htmlFor="verify-data">Підписаний файл (лише якщо підпис CAdES збережено окремо від даних)</label>
           <input
             id="verify-data"
             type="file"
@@ -111,7 +114,7 @@ export const VerifyKepTab: React.FC = () => {
             onChange={(e) => { setDataFile(e.target.files?.[0] ?? null); setResult(null); setError(null); }}
           />
           <div style={{ fontSize: '13px', color: '#64748b', marginTop: '4px' }}>
-            Якщо дані та підпис в одному файлі, додайте лише файл підпису.
+            Для контейнерів ASiC (.asice, .asics) або CAdES із даними всередині додайте лише файл підпису.
           </div>
         </div>
         <button type="button" className="btn btn-primary" onClick={onVerify} disabled={!signatureFile || busy}>
@@ -129,7 +132,12 @@ export const VerifyKepTab: React.FC = () => {
             <div style={{ background: result.offline ? '#fffbeb' : '#f0fdf4', border: `1px solid ${result.offline ? '#fde68a' : '#bbf7d0'}`, color: result.offline ? '#78350f' : '#14532d', borderRadius: '8px', padding: '14px 16px', lineHeight: 1.5 }}>
               <strong>{result.offline ? 'Підпис математично дійсний; статус сертифіката не перевірявся (тестовий режим сервера).' : 'Підпис дійсний. Сертифікат чинний за даними OCSP надавача.'}</strong>
               <div style={{ fontSize: '13px', marginTop: '4px' }}>
-                Перевірено {fmt(result.checkedAt)}. {result.internal ? `Дані містяться у файлі підпису (${result.contentSize} байт).` : `Підпис окремий; перевірено файл ${dataFile?.name ?? ''}.`}
+                Перевірено {fmt(result.checkedAt)}.{' '}
+                {result.references && result.references.length > 0
+                  ? `Контейнер ${result.container || 'ASiC'}; підписані файли: ${result.references.join(', ')}.`
+                  : result.internal
+                    ? `Дані містяться у файлі підпису (${result.contentSize} байт).`
+                    : `Підпис окремий; перевірено файл ${dataFile?.name ?? ''}.`}
               </div>
               {result.internal && result.content && (
                 <button type="button" className="btn btn-outline" style={{ marginTop: '10px', fontSize: '13px', padding: '4px 10px' }} onClick={downloadContent}>

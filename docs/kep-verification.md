@@ -9,16 +9,18 @@ Date: 2026-12-01
 - **`file` (default).** Step 5 gives the applicant the application file (`zayava-<surname>-<date>.json`, the signed
   payload below). The applicant signs it in a free state service ([id.gov.ua/sign](https://id.gov.ua/sign) or
   [czo.gov.ua/sign](https://czo.gov.ua/sign)) with any KEP (file key, token, Дія.Підпис, other cloud keys),
-  format CAdES, and uploads the `.p7s`. Detached and enveloped CAdES are accepted; a `.p7s` saved as base64 text
-  or PEM is accepted too. No ІСЕІ contract is needed. The page must stay open between download and upload.
+  format **CAdES** (`.p7s`, detached or enveloped, binary / base64 / PEM) or **ASiC-E / ASiC-S** (`.asice`, `.asics`,
+  CAdES or XAdES inside), and uploads the signed file. No ІСЕІ contract is needed. The page must stay open between
+  download and upload.
 - **`widget`.** The IIT sign widget inside the page (described below). Needs the origin registered (paid ІСЕІ contract).
 
 ## Admin signature check (AdminDashboard -> «Перевірка КЕП»)
 
-`src/pages/admin/VerifyKepTab.tsx` + `POST /api/kep/verify`: staff (`admin` or `teacher` JWT required) can upload a `.p7s` (and the signed file for a
-detached signature, up to 20 MB). The server verifies every signer with the same IIT worker (signature, chain to a
-КНЕДП at signing time, OCSP status) and returns signer, provider, КЕП/УЕП level, format, signing time and
-certificate validity. Nothing is stored; nginx limits the route to 10 requests per minute per IP.
+`src/pages/admin/VerifyKepTab.tsx` + `POST /api/kep/verify`: staff (`admin` or `teacher` JWT required) can upload a `.p7s`
+(and the signed file for a detached CAdES signature, up to 20 MB) or an ASiC container (`.asice`, `.asics`). The server
+verifies every signer with the same IIT worker (signature, chain to a КНЕДП at signing time, OCSP status) and returns
+signer, provider, КЕП/УЕП level, format, signing time and certificate validity. Nothing is stored; nginx limits the
+route to 10 requests per minute per IP.
 This is a technical check with the certified IIT library and the current КНЕДП list, not a legal validation report;
 the tab links to [id.gov.ua/verifyeu](https://id.gov.ua/verifyeu) for an official report sealed by КНЕДП «Дія».
 
@@ -36,7 +38,6 @@ the tab links to [id.gov.ua/verifyeu](https://id.gov.ua/verifyeu) for an officia
 3. **Verification on the server** (`POST /api/applications`, `api/server.js` + `api/kep/`):
    - the payload format and fields (`api/kep/application.js`);
    - every uploaded scan matches its signed SHA-256, name and size, in the signed order;
-   - a confirmed, unused email code exists for the address (checked again atomically by `submit_application`);
    - the IIT library (`api/kep/verifier.cjs`, in a worker thread) checks the signature against the data, the
      certificate chain up to a КНЕДП from `CACertificates.p7b` at the signing time, and the certificate status
      through the КНЕДП OCSP responder (`CAs.json`). Exactly one signer is allowed;
@@ -47,6 +48,7 @@ the tab links to [id.gov.ua/verifyeu](https://id.gov.ua/verifyeu) for an officia
    Then the service calls `submit_application()` with `service_role` and stores `signature_details` with
    `status: 'verified'`, the `.p7s`, the signed text, the signer certificate and the verification facts.
    Since migration `014_kep_server_submission.sql`, anon and authenticated users cannot call `submit_application()`.
+   Since migration `015_remove_email_otp.sql`, email OTP codes are no longer required for submission.
 4. **Errors:** a bad signature, a revoked certificate or a name mismatch → HTTP 400 with a reason;
    OCSP unreachable or the library not ready → HTTP 503 (the application is not stored: fail closed).
 5. **Admin panel:** server-verified applications show the verification details and offer the signed data (`.json`)
@@ -63,7 +65,8 @@ Whether the procedure requires КЕП strictly is a decision for the Qualificati
 ### Vendor files and updates
 
 - The IIT library is **not** in the repository. `api/Dockerfile` downloads `EUSignCP-JS-20260707.zip`, checks its
-  SHA-256 (`IIT_JS_SHA256`), and copies `Usage/NodeJS/lib/*` to `/app/vendor/iit/lib`.
+  SHA-256 (`IIT_JS_SHA256`), and copies `Modules/euscpt.js`, `Modules/euscpm.js` and `Modules/euscp.ex.js` (as `euscp.js`)
+  to `/app/vendor/iit/lib` (the extended `euscp.ex.js` build is required for ASiC-S / ASiC-E; the 8 MB `euscp.js` only supports CAdES).
   To update: download the new archive named in appendix В of the ІСЕІ documentation, compute its SHA-256 and change
   `IIT_JS_URL` / `IIT_JS_SHA256`.
 - The КНЕДП list (`CACertificates.p7b`, `CAs.json`) is downloaded from iit.com.ua at every image build

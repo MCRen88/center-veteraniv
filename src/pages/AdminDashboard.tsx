@@ -1876,10 +1876,19 @@ export const AdminDashboard: React.FC = () => {
                   setTimeout(() => URL.revokeObjectURL(url), 1000);
                 };
                 const base = `zayava-${String(selectedApp.app_number || selectedApp.id).replace(/[^\p{L}\d-]/gu, '_')}`;
+                const std = String(sigDetails.standard || '');
+                const isAsicS = std.startsWith('ASiC-S');
+                const isAsicE = std.startsWith('ASiC-E') || (!isAsicS && String(sigDetails.signature || '').startsWith('UEsDB'));
+                const sigExt = isAsicS ? 'asics' : isAsicE ? 'asice' : 'json.p7s';
+                const sigMime = isAsicS
+                  ? 'application/vnd.etsi.asic-s+zip'
+                  : isAsicE
+                    ? 'application/vnd.etsi.asic-e+zip'
+                    : 'application/pkcs7-signature';
                 const downloadSignature = () => {
                   const binary = atob(String(sigDetails.signature || ''));
                   const bytes = Uint8Array.from(binary, (c) => c.charCodeAt(0));
-                  download(bytes, `${base}.json.p7s`, 'application/pkcs7-signature');
+                  download(bytes, `${base}.${sigExt}`, sigMime);
                 };
                 const rows: [string, React.ReactNode][] = [
                   ['Підписувач:', <strong>{sigDetails.signerName}</strong>],
@@ -1913,11 +1922,13 @@ export const AdminDashboard: React.FC = () => {
                         Підписані дані (.json)
                       </button>
                       <button type="button" className="btn btn-outline" style={{ fontSize: '12.5px', padding: '4px 10px' }} onClick={downloadSignature}>
-                        Підпис (.p7s)
+                        {isAsicS ? 'Підпис (.asics)' : isAsicE ? 'Підпис (.asice)' : 'Підпис (.p7s)'}
                       </button>
                     </div>
                     <p style={{ fontSize: '12px', margin: '10px 0 0', lineHeight: 1.4 }}>
-                      Для незалежної перевірки завантажте обидва файли на id.gov.ua/verifyeu (дані + окремий підпис).
+                      {isAsicS || isAsicE
+                        ? 'Для незалежної перевірки завантажте файл контейнера (.asice / .asics) на id.gov.ua/verifyeu.'
+                        : 'Для незалежної перевірки завантажте обидва файли на id.gov.ua/verifyeu (дані + окремий підпис).'}
                     </p>
                   </div>
                 );

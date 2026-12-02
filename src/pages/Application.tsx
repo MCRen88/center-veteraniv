@@ -1,7 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { useAppContext } from '../context/AppContext';
 import { useNavigate } from 'react-router-dom';
-import { escapeHtml } from '../utils/escapeHtml';
 import { apiRequest } from '../lib/api';
 import { createKepWidget, keyOwner, type KepConfirmRequest, type KepKeyCertificate, type KepWidget } from '../lib/kepWidget';
 import { buildSignedPayload } from '../lib/kepPayload';
@@ -19,7 +18,7 @@ const bytesToBase64 = (bytes: Uint8Array) => {
 };
 
 export const Application: React.FC = () => {
-  const { state, sendVerificationEmail, verifyEmailCode } = useAppContext();
+  const { state } = useAppContext();
   const navigate = useNavigate();
 
   const [step, setStep] = useState(1);
@@ -171,265 +170,6 @@ export const Application: React.FC = () => {
     return items.map(i => `${i.name} (${i.size})`).join(', ');
   };
 
-  const handlePrintApplication = () => {
-    const printWindow = window.open('', '_blank');
-    if (!printWindow) {
-      alert("Не вдалося відкрити вікно друку. Будь ласка, дозвольте спливаючі вікна для цього сайту.");
-      return;
-    }
-
-    const fullName = `${formData.lname} ${formData.fname} ${formData.mname}`.trim();
-    const today = getTodayUkrainianDate().formatted;
-    const birthdateFormatted = formatBirthDate(formData.birthdate);
-    const signTime = signedAt ? new Date(signedAt).toLocaleString('uk-UA') : '—';
-    const signerName = kepInfo?.name || fullName;
-    const signerDrfo = kepInfo?.drfo || '—';
-    const signerIssuer = kepInfo?.issuer || 'Акредитований центр сертифікації ключів';
-
-    const hasOtherDocs = uploadedDocs.other && uploadedDocs.other.length > 0;
-
-    const htmlContent = `
-      <!DOCTYPE html>
-      <html lang="uk">
-      <head>
-        <meta charset="UTF-8">
-        <title>Заява про присвоєння та/або підтвердження професійної кваліфікації — ${escapeHtml(fullName)}</title>
-        <style>
-          @page {
-            size: A4 portrait;
-            margin: 0;
-          }
-          body {
-            font-family: 'Times New Roman', Times, serif;
-            font-size: 12.5pt;
-            line-height: 1.35;
-            color: #000;
-            background: #fff;
-            margin: 0;
-            padding: 12mm 15mm 12mm 20mm;
-            box-sizing: border-box;
-          }
-          .top-center-header {
-            text-align: center;
-            font-size: 11pt;
-            line-height: 1.35;
-            border-bottom: 1.5px solid #0f3460;
-            padding-bottom: 8px;
-            margin-bottom: 15px;
-          }
-          .top-center-header strong {
-            font-size: 12.5pt;
-            letter-spacing: 0.5px;
-          }
-          .app-recipient-block {
-            width: 320px;
-            margin-left: auto;
-            font-size: 11pt;
-            line-height: 1.35;
-            margin-bottom: 15px;
-          }
-          .doc-title {
-            text-align: center;
-            margin: 15px 0 10px;
-          }
-          .doc-title h1 {
-            font-size: 15pt;
-            font-weight: bold;
-            letter-spacing: 2px;
-            margin: 0 0 4px 0;
-          }
-          .doc-title p {
-            font-size: 11pt;
-            font-style: italic;
-            margin: 0;
-          }
-          .body-text {
-            text-align: justify;
-            text-indent: 30px;
-            margin-bottom: 10px;
-            font-size: 12pt;
-            line-height: 1.4;
-          }
-          .details-list {
-            margin: 6px 0 10px 0;
-            padding-left: 25px;
-            font-size: 11.5pt;
-          }
-          .details-list li {
-            margin-bottom: 3px;
-          }
-          .doc-checklist {
-            list-style: none;
-            padding-left: 5px;
-            margin: 6px 0 10px 0;
-            font-size: 11.5pt;
-          }
-          .doc-checklist li {
-            margin-bottom: 4px;
-            display: flex;
-            align-items: center;
-            gap: 8px;
-          }
-          .check-box {
-            font-size: 13pt;
-            font-weight: bold;
-            color: #0f3460;
-          }
-          .stamp-container {
-            margin-top: 15px;
-            display: flex;
-            justify-content: flex-end;
-          }
-          .kep-stamp {
-            border: 2px solid #0f3460;
-            border-radius: 6px;
-            padding: 8px 12px;
-            background: #f8fafc;
-            width: 280px;
-            font-size: 9pt;
-            line-height: 1.25;
-          }
-          .kep-stamp-header {
-            font-weight: bold;
-            color: #0f3460;
-            border-bottom: 1px solid #cbd5e1;
-            padding-bottom: 3px;
-            margin-bottom: 4px;
-            display: flex;
-            align-items: center;
-            gap: 5px;
-          }
-          .kep-table {
-            width: 100%;
-            border-collapse: collapse;
-          }
-          .kep-table td {
-            padding: 1px 0;
-            vertical-align: top;
-          }
-          .kep-label {
-            color: #64748b;
-            width: 90px;
-          }
-          .kep-val {
-            font-weight: bold;
-            color: #1e293b;
-          }
-          .print-btn-bar {
-            position: fixed;
-            top: 15px;
-            right: 15px;
-            z-index: 999;
-          }
-          .btn-print {
-            background: #2563eb;
-            color: #fff;
-            border: none;
-            padding: 10px 20px;
-            font-size: 14px;
-            font-weight: bold;
-            border-radius: 6px;
-            cursor: pointer;
-            box-shadow: 0 4px 12px rgba(37,99,235,0.3);
-          }
-          @media print {
-            .print-btn-bar { display: none; }
-            body { padding: 12mm 15mm 12mm 20mm; }
-          }
-        </style>
-      </head>
-      <body>
-        <div class="print-btn-bar">
-          <button class="btn-print" onclick="window.print()">🖨️ Роздрукувати / Зберегти як PDF</button>
-        </div>
-
-        <div class="top-center-header">
-          <strong>КВАЛІФІКАЦІЙНИЙ ЦЕНТР</strong><br/>
-          КЗ «Запорізький обласний інститут післядипломної педагогічної освіти» ЗОР<br/>
-          <span style="font-size: 9.5pt; color: #444;">вул. Незалежної України, 57-А, м. Запоріжжя, 69035</span>
-        </div>
-
-        <div class="app-recipient-block">
-          <strong>Керівнику Кваліфікаційного центру</strong><br/>
-          <strong>від:</strong> ${escapeHtml(fullName)}<br/>
-          <strong>Дата народження:</strong> ${escapeHtml(birthdateFormatted)}<br/>
-          <strong>Паспорт / ID:</strong> ${escapeHtml(formData.passport)}<br/>
-          <strong>Телефон:</strong> ${escapeHtml(formData.phone)}<br/>
-          <strong>E-mail:</strong> ${escapeHtml(formData.email)}
-        </div>
-
-        <div class="doc-title">
-          <h1>З А Я В А</h1>
-          <p>про присвоєння та/або підтвердження професійної кваліфікації</p>
-          <div style="font-size: 10.5pt; margin-top: 4px; font-weight: bold;">Реєстраційний № ${escapeHtml(appNumber)} від ${escapeHtml(today)}</div>
-        </div>
-
-        <div class="body-text">
-          Прошу допустити мене до проходження процедури присвоєння та/або підтвердження професійної кваліфікації <strong>«Фахівець із супроводу ветеранів війни та демобілізованих осіб»</strong> (рівень кваліфікації: <strong>${escapeHtml(formData.level)}</strong>) відповідно до вимог професійного стандарту.
-        </div>
-
-        <div style="margin-top: 8px; font-size: 11.5pt;">
-          <strong>Відомості про здобувача:</strong>
-          <ul class="details-list">
-            <li>Рівень вищої освіти: <strong>${escapeHtml(formData.education)}</strong></li>
-            <li>Стаж роботи: <strong>${escapeHtml(formData.experience)} р.</strong></li>
-            <li>Згода на збір та обробку персональних даних: <strong>Надано згідно з вимогами Закону України «Про захист персональних даних»</strong></li>
-          </ul>
-        </div>
-
-        <div style="margin-top: 8px; font-size: 11.5pt;">
-          <strong>До заяви додано документи в електронній формі:</strong>
-          <ul class="doc-checklist">
-            <li><span class="check-box">☑</span> Копія паспорта громадянина України / ID-картки</li>
-            <li><span class="check-box">☑</span> Копія документа про вищу освіту з додатком</li>
-            <li><span class="check-box">☑</span> Документи, що підтверджують досвід та стаж роботи</li>
-            ${hasOtherDocs ? `<li><span class="check-box">☑</span> Інші додаткові документи</li>` : ''}
-            <li><span class="check-box">☑</span> Згода на збір та обробку персональних даних від ${escapeHtml(today)}</li>
-          </ul>
-        </div>
-
-        <div class="body-text" style="font-size: 11pt; margin-top: 10px;">
-          Засвідчую вірність внесених відомостей та відповідність доданих електронних копій оригіналам документів. Мені відомо про відповідальність за надання недостовірних даних.
-        </div>
-
-        <div class="stamp-container">
-          <div class="kep-stamp">
-            <div class="kep-stamp-header">
-              <span>🛡️</span> ВІДОМОСТІ ПРО ЕЛЕКТРОННИЙ КЛЮЧ ЗАЯВНИКА
-            </div>
-            <table class="kep-table">
-              <tr>
-                <td class="kep-label">Підписувач:</td>
-                <td class="kep-val">${escapeHtml(signerName)}</td>
-              </tr>
-              <tr>
-                <td class="kep-label">РНОКПП (ДРФО):</td>
-                <td class="kep-val">${escapeHtml(signerDrfo)}</td>
-              </tr>
-              <tr>
-                <td class="kep-label">АЦСК (Надавач):</td>
-                <td class="kep-val">${escapeHtml(signerIssuer)}</td>
-              </tr>
-              <tr>
-                <td class="kep-label">Мітка часу:</td>
-                <td class="kep-val">${escapeHtml(signTime)}</td>
-              </tr>
-              <tr>
-                <td class="kep-label">Статус:</td>
-                <td class="kep-val">Підпис і чинність сертифіката (OCSP) перевірено сервером порталу</td>
-              </tr>
-            </table>
-          </div>
-        </div>
-      </body>
-      </html>
-    `;
-
-    printWindow.document.open();
-    printWindow.document.write(htmlContent);
-    printWindow.document.close();
-  };
-
   // Signature (КЕП) through the IIT sign widget; the api service verifies it on submission.
   //   loading -> widget iframe is loading; key -> waiting for the applicant to read the key;
   //   ready -> key read, can sign; signing; signed -> detached .p7s is ready.
@@ -442,29 +182,6 @@ export const Application: React.FC = () => {
   // File mode: the application file given to the applicant and the name of the uploaded signature file.
   const [kepFile, setKepFile] = useState<{ signedData: string; nonce: string; createdAt: string; fileName: string } | null>(null);
   const [kepSignatureName, setKepSignatureName] = useState('');
-
-  // Email confirmation: the code is generated, mailed and checked by the api service.
-  const [emailCodeSent, setEmailCodeSent] = useState(false);
-  const [emailCode, setEmailCode] = useState('');
-  const [emailVerified, setEmailVerified] = useState(false);
-  const [emailBusy, setEmailBusy] = useState(false);
-  const [emailMessage, setEmailMessage] = useState<{ ok: boolean; text: string } | null>(null);
-
-  const handleSendEmailCode = async () => {
-    setEmailBusy(true);
-    const res = await sendVerificationEmail(formData.email, `${formData.fname} ${formData.lname}`.trim());
-    setEmailBusy(false);
-    setEmailCodeSent(res.success || emailCodeSent);
-    setEmailMessage({ ok: res.success, text: res.message });
-  };
-
-  const handleVerifyEmailCode = async () => {
-    setEmailBusy(true);
-    const res = await verifyEmailCode(formData.email, emailCode.trim());
-    setEmailBusy(false);
-    setEmailVerified(res.success);
-    setEmailMessage({ ok: res.success, text: res.message });
-  };
   const [kepError, setKepError] = useState<string | null>(null);
 
   // What was signed: the exact JSON text, its detached signature and the values that make it unique.
@@ -475,13 +192,6 @@ export const Application: React.FC = () => {
 
   const handleChange = (e: React.ChangeEvent<HTMLInputElement | HTMLSelectElement>) => {
     const { name, value, type } = e.target;
-    if (name === 'email') {
-      // A confirmation is valid only for the address it was sent to.
-      setEmailVerified(false);
-      setEmailCodeSent(false);
-      setEmailCode('');
-      setEmailMessage(null);
-    }
     setFormData(prev => ({
       ...prev,
       [name]: type === 'checkbox' ? (e.target as HTMLInputElement).checked : value
@@ -643,11 +353,6 @@ export const Application: React.FC = () => {
     }
     if (!formData.consent) {
       alert("Необхідно надати згоду на обробку персональних даних.");
-      return;
-    }
-
-    if (!emailVerified) {
-      alert("Підтвердіть email кодом з листа перед відправкою заяви.");
       return;
     }
 
@@ -897,6 +602,169 @@ export const Application: React.FC = () => {
         .sign-info-table td:last-child {
             font-weight: 600;
         }
+
+        /* Step-by-step KEP signing instructions */
+        .kep-intro-box {
+            background: #f8fafc;
+            border: 1px solid #cbd5e1;
+            border-left: 4px solid var(--dark-blue);
+            border-radius: 8px;
+            padding: 14px 16px;
+            font-size: 14px;
+            line-height: 1.55;
+            color: #1e293b;
+        }
+
+        .kep-warn-box {
+            background: #fffbeb;
+            border: 1px solid #fcd34d;
+            border-radius: 8px;
+            padding: 12px 16px;
+            font-size: 13.5px;
+            line-height: 1.5;
+            color: #78350f;
+            font-weight: 500;
+        }
+
+        .kep-step-list {
+            display: flex;
+            flex-direction: column;
+            gap: 14px;
+        }
+
+        .kep-step-card {
+            display: flex;
+            gap: 14px;
+            align-items: flex-start;
+            padding: 18px;
+            border-radius: 10px;
+            border: 1.5px solid #cbd5e1;
+            background: #ffffff;
+            transition: border-color 0.2s, background 0.2s;
+        }
+
+        .kep-step-card.is-active {
+            border-color: var(--dark-blue);
+            box-shadow: 0 2px 10px rgba(15, 52, 96, 0.08);
+        }
+
+        .kep-step-card.is-done {
+            border-color: #86efac;
+            background: #f0fdf4;
+        }
+
+        .kep-step-card.is-locked {
+            background: #f8fafc;
+            border-style: dashed;
+            border-color: #cbd5e1;
+            color: #64748b;
+        }
+
+        .kep-step-num {
+            flex-shrink: 0;
+            width: 34px;
+            height: 34px;
+            border-radius: 50%;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            font-weight: 700;
+            font-size: 15px;
+            background: var(--dark-blue);
+            color: #ffffff;
+        }
+
+        .kep-step-card.is-done .kep-step-num {
+            background: #15803d;
+        }
+
+        .kep-step-card.is-locked .kep-step-num {
+            background: #94a3b8;
+        }
+
+        .kep-step-body {
+            flex: 1;
+            min-width: 0;
+        }
+
+        .kep-step-title {
+            font-size: 15.5px;
+            font-weight: 700;
+            color: #0f172a;
+            margin: 0 0 6px;
+            line-height: 1.35;
+        }
+
+        .kep-step-card.is-locked .kep-step-title {
+            color: #475569;
+        }
+
+        .kep-step-text {
+            margin: 0;
+            font-size: 14px;
+            line-height: 1.55;
+            color: #334155;
+        }
+
+        .kep-step-sublist {
+            margin: 10px 0 0;
+            padding-left: 20px;
+            font-size: 14px;
+            line-height: 1.65;
+            color: #1e293b;
+        }
+
+        .kep-step-sublist li {
+            margin-bottom: 4px;
+        }
+
+        .kep-step-actions {
+            margin-top: 12px;
+            display: flex;
+            flex-wrap: wrap;
+            gap: 10px;
+            align-items: center;
+        }
+
+        .kep-file-chip {
+            display: inline-flex;
+            align-items: center;
+            gap: 6px;
+            padding: 6px 12px;
+            border-radius: 6px;
+            background: #dcfce7;
+            color: #14532d;
+            font-size: 13px;
+            font-weight: 600;
+            overflow-wrap: anywhere;
+        }
+
+        .kep-upload-label {
+            display: inline-flex;
+            align-items: center;
+            gap: 8px;
+            cursor: pointer;
+            margin: 0;
+        }
+
+        .kep-upload-input {
+            position: absolute;
+            width: 1px;
+            height: 1px;
+            padding: 0;
+            margin: -1px;
+            overflow: hidden;
+            clip: rect(0, 0, 0, 0);
+            border: 0;
+        }
+
+        @media (max-width: 576px) {
+            .kep-step-card {
+                flex-direction: column;
+                padding: 15px;
+                gap: 10px;
+            }
+        }
       `}</style>
 
       <section className="container mt-5 mb-5">
@@ -947,15 +815,6 @@ export const Application: React.FC = () => {
                   </div>
 
                   <div style={{ display: 'flex', justifyContent: 'center', flexWrap: 'wrap', gap: '12px', margin: '25px 0' }}>
-                    <button 
-                      type="button" 
-                      className="btn btn-primary" 
-                      style={{ display: 'flex', alignItems: 'center', gap: '8px', padding: '10px 22px', fontSize: '14.5px' }}
-                      onClick={handlePrintApplication}
-                    >
-                      <span>🖨️</span> Роздрукувати заяву (PDF / Друк)
-                    </button>
-
                     <button 
                       type="button" 
                       className="btn btn-outline" 
@@ -1078,17 +937,6 @@ export const Application: React.FC = () => {
                           <tr><td style={{ color: '#64748b' }}>Юридичний статус:</td><td>Прирівняно до власноручного підпису згідно Закону України «Про електронні довірчі послуги»</td></tr>
                         </tbody>
                       </table>
-                    </div>
-
-                    <div style={{ marginTop: '25px', textAlign: 'center' }}>
-                      <button 
-                        type="button" 
-                        className="btn btn-primary" 
-                        style={{ padding: '10px 24px', fontSize: '14.5px' }}
-                        onClick={handlePrintApplication}
-                      >
-                        🖨️ Роздрукувати офіційний примірник заяви
-                      </button>
                     </div>
                   </div>
                 )}
@@ -1377,95 +1225,129 @@ export const Application: React.FC = () => {
                       </p>
                     </div>
 
-                    <div style={{ padding: '20px', border: '1px solid #e2e8f0', borderRadius: '8px', background: '#fff', marginBottom: '20px' }}>
-                      <h4 style={{ fontSize: '16px', marginBottom: '10px' }}>1. Підтвердження email</h4>
-                      {emailVerified ? (
-                        <div style={{ color: '#14532d', fontWeight: 600 }}>✓ Email {formData.email} підтверджено</div>
-                      ) : (
-                        <div style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
-                          <p style={{ margin: 0, fontSize: '14px' }}>
-                            Ми надішлемо одноразовий код на <strong>{formData.email || 'вказану пошту'}</strong>. Код дійсний 10 хвилин.
-                          </p>
-                          <button type="button" className="btn btn-outline" style={{ alignSelf: 'flex-start' }} onClick={handleSendEmailCode} disabled={emailBusy || !formData.email}>
-                            {emailCodeSent ? 'Надіслати код ще раз' : 'Надіслати код'}
-                          </button>
-                          {emailCodeSent && (
-                            <div style={{ display: 'flex', gap: '10px', flexWrap: 'wrap', alignItems: 'center' }}>
-                              <input
-                                type="text"
-                                inputMode="numeric"
-                                autoComplete="one-time-code"
-                                className="form-control"
-                                style={{ maxWidth: '180px' }}
-                                placeholder="Код з листа"
-                                value={emailCode}
-                                onChange={(e) => setEmailCode(e.target.value.replace(/\D/g, '').slice(0, 6))}
-                              />
-                              <button type="button" className="btn btn-primary" onClick={handleVerifyEmailCode} disabled={emailBusy || emailCode.length !== 6}>
-                                Підтвердити
-                              </button>
-                            </div>
-                          )}
-                        </div>
-                      )}
-                      {emailMessage && !emailVerified && (
-                        <div role="status" style={{ marginTop: '10px', fontSize: '13.5px', color: emailMessage.ok ? '#166534' : '#991b1b' }}>{emailMessage.text}</div>
-                      )}
-                    </div>
-
-                    <div style={{ padding: '20px', border: '1px solid #e2e8f0', borderRadius: '8px', background: '#fff' }}>
-                      <h4 style={{ fontSize: '16px', marginBottom: '10px' }}>2. Кваліфікований електронний підпис (КЕП)</h4>
+                    <div style={{ padding: '22px', border: '1px solid #e2e8f0', borderRadius: '10px', background: '#fff' }}>
+                      <h4 style={{ fontSize: '17px', marginBottom: '14px', color: 'var(--dark-blue)' }}>Кваліфікований електронний підпис (КЕП)</h4>
                       {KEP_MODE === 'file' && (
-                        <div style={{ display: 'flex', flexDirection: 'column', gap: '16px', fontSize: '14px', lineHeight: 1.55 }}>
-                          <p style={{ margin: 0 }}>
-                            Заява підписується вашим КЕП у державному сервісі підписання. Портал не отримує ваш ключ і пароль:
-                            він приймає лише готовий файл підпису і перевіряє його на сервері (підпис, сертифікат, OCSP надавача).
-                          </p>
-                          <div>
-                            <strong>Крок 1.</strong> Завантажте файл заяви. У ньому ваші дані та контрольні суми доданих документів.
-                            <div style={{ marginTop: '8px', display: 'flex', gap: '10px', flexWrap: 'wrap', alignItems: 'center' }}>
-                              <button type="button" className="btn btn-outline" onClick={handleDownloadApplicationFile}>
-                                {kepFile ? 'Завантажити файл заяви ще раз' : 'Завантажити файл заяви'}
-                              </button>
-                              {kepFile && <span style={{ color: '#475569', overflowWrap: 'anywhere' }}>{kepFile.fileName}</span>}
+                        <div style={{ display: 'flex', flexDirection: 'column', gap: '14px' }}>
+                          <div className="kep-intro-box">
+                            Ви підписуєте файл заяви власним КЕП на державному сервісі, а потім завантажуєте сюди готовий підпис.
+                            <strong> Портал не запитує ваш ключ і пароль</strong> — сервер перевіряє лише файл підпису та чинність сертифіката (OCSP).
+                          </div>
+
+                          <div className="kep-warn-box">
+                            Не закривайте і не оновлюйте цю сторінку, доки не завантажите підписаний файл і не натиснете «Відправити підписану заяву».
+                          </div>
+
+                          <div className="kep-step-list">
+                            {/* Step 1: Download */}
+                            <div className={`kep-step-card ${kepFile ? 'is-done' : 'is-active'}`}>
+                              <div className="kep-step-num">{kepFile ? '✓' : '1'}</div>
+                              <div className="kep-step-body">
+                                <div className="kep-step-title">Завантажте файл заяви на свій пристрій</div>
+                                <p className="kep-step-text">
+                                  У файлі збережено дані вашої анкети та контрольні суми доданих сканів. Не відкривайте і не редагуйте його перед підписанням.
+                                </p>
+                                <div className="kep-step-actions">
+                                  <button
+                                    type="button"
+                                    className={kepFile ? 'btn btn-outline' : 'btn btn-primary'}
+                                    onClick={handleDownloadApplicationFile}
+                                  >
+                                    {kepFile ? 'Завантажити файл ще раз' : 'Завантажити файл заяви'}
+                                  </button>
+                                  {kepFile && (
+                                    <span className="kep-file-chip">✓ {kepFile.fileName}</span>
+                                  )}
+                                </div>
+                              </div>
+                            </div>
+
+                            {/* Step 2: Sign externally */}
+                            <div className={`kep-step-card ${isSigned ? 'is-done' : kepFile ? 'is-active' : 'is-locked'}`}>
+                              <div className="kep-step-num">{isSigned ? '✓' : '2'}</div>
+                              <div className="kep-step-body">
+                                <div className="kep-step-title">Підпишіть файл у державному сервісі</div>
+                                <ol className="kep-step-sublist">
+                                  <li>Відкрийте державний сервіс підписання в новій вкладці за однією з кнопок нижче.</li>
+                                  <li>Оберіть ваш КЕП (файловий ключ, токен, Дія.Підпис, Приват24, Укргазбанк EcoSign чи інший хмарний ключ) і додайте завантажений файл заяви.</li>
+                                  <li>Оберіть формат <strong>CAdES</strong> (<code>.p7s</code> — «дані та підпис в одному файлі» або «підпис окремим файлом») або <strong>ASiC-E / ASiC-S</strong> (<code>.asice</code>, <code>.asics</code>) і збережіть підписаний файл.</li>
+                                </ol>
+                                <div className="kep-step-actions">
+                                  <a
+                                    href="https://id.gov.ua/sign"
+                                    target="_blank"
+                                    rel="noopener noreferrer"
+                                    className="btn btn-outline"
+                                    style={{ textDecoration: 'none' }}
+                                  >
+                                    Відкрити id.gov.ua/sign ↗
+                                  </a>
+                                  <a
+                                    href="https://czo.gov.ua/sign"
+                                    target="_blank"
+                                    rel="noopener noreferrer"
+                                    className="btn btn-outline"
+                                    style={{ textDecoration: 'none' }}
+                                  >
+                                    Відкрити czo.gov.ua/sign ↗
+                                  </a>
+                                </div>
+                              </div>
+                            </div>
+
+                            {/* Step 3: Upload signature (.p7s / .asice / .asics) */}
+                            <div className={`kep-step-card ${isSigned ? 'is-done' : kepFile ? 'is-active' : 'is-locked'}`}>
+                              <div className="kep-step-num">{isSigned ? '✓' : '3'}</div>
+                              <div className="kep-step-body">
+                                <div className="kep-step-title">Завантажте підписаний файл (.p7s, .asice або .asics)</div>
+                                {!kepFile ? (
+                                  <p className="kep-step-text">
+                                    Спочатку виконайте крок 1 — завантажте файл заяви.
+                                  </p>
+                                ) : (
+                                  <>
+                                    <p className="kep-step-text">
+                                      Додайте файл підпису (<code>.p7s</code>, <code>.asice</code>, <code>.asics</code>, <code>.p7m</code> або <code>.sig</code>), отриманий на кроці 2.
+                                    </p>
+                                    <div className="kep-step-actions">
+                                      <label
+                                        htmlFor="kep-signature-upload"
+                                        className={`kep-upload-label btn ${isSigned ? 'btn-outline' : 'btn-primary'}`}
+                                      >
+                                        {isSigned ? 'Обрати інший файл підпису' : 'Обрати файл підпису (.p7s / .asice)'}
+                                      </label>
+                                      <input
+                                        id="kep-signature-upload"
+                                        type="file"
+                                        className="kep-upload-input"
+                                        accept=".p7s,.p7m,.sig,.asice,.asics,.sce,.scs,application/pkcs7-signature,application/vnd.etsi.asic-e+zip,application/vnd.etsi.asic-s+zip"
+                                        onChange={(e) => { void handleSignatureFile(e.target.files?.[0]); e.target.value = ''; }}
+                                      />
+                                      {isSigned && (
+                                        <span className="kep-file-chip">✓ {kepSignatureName}</span>
+                                      )}
+                                    </div>
+                                  </>
+                                )}
+                              </div>
                             </div>
                           </div>
-                          <div>
-                            <strong>Крок 2.</strong> Підпишіть цей файл на{' '}
-                            <a href="https://id.gov.ua/sign" target="_blank" rel="noopener noreferrer">id.gov.ua/sign</a> або{' '}
-                            <a href="https://czo.gov.ua/sign" target="_blank" rel="noopener noreferrer">czo.gov.ua/sign</a>.
-                            Підійде будь-який КЕП: файловий ключ, токен, Дія.Підпис чи інший хмарний підпис.
-                            Оберіть формат <strong>CAdES</strong>: підпис окремим файлом або дані й підпис в одному файлі.
-                            Не змінюйте вміст файлу заяви до підписання.
-                          </div>
-                          <div>
-                            <strong>Крок 3.</strong> Додайте отриманий файл підпису (<code>.p7s</code>).
-                            <div style={{ marginTop: '8px' }}>
-                              <input
-                                type="file"
-                                accept=".p7s,.p7m,.sig,application/pkcs7-signature"
-                                disabled={!kepFile}
-                                aria-label="Файл підпису заяви (.p7s)"
-                                onChange={(e) => { void handleSignatureFile(e.target.files?.[0]); e.target.value = ''; }}
-                              />
-                              {!kepFile && <div style={{ color: '#64748b', fontSize: '13px', marginTop: '4px' }}>Спершу завантажте файл заяви (крок 1).</div>}
-                            </div>
-                          </div>
+
                           {isSigned && (
                             <div className="sign-success-badge">
-                              <div style={{ fontSize: '28px', color: '#2cbd72' }}>✓</div>
+                              <div style={{ fontSize: '26px', color: '#15803d', lineHeight: 1 }}>✓</div>
                               <div style={{ flexGrow: 1 }}>
                                 <div style={{ fontWeight: 'bold', color: '#14532d', fontSize: '15px', overflowWrap: 'anywhere' }}>
-                                  Файл підпису додано: {kepSignatureName}
+                                  Файл підпису готовий до відправлення: {kepSignatureName}
                                 </div>
-                                <div style={{ fontSize: '13px', color: '#166534', marginTop: '4px' }}>
-                                  Сервер перевірить підпис під час відправлення заяви. Не закривайте цю сторінку до відправлення.
+                                <div style={{ fontSize: '13.5px', color: '#166534', marginTop: '4px' }}>
+                                  Натисніть кнопку <strong>«Відправити підписану заяву»</strong> нижче — сервер перевірить підпис і зареєструє вашу заяву.
                                 </div>
                               </div>
                             </div>
                           )}
                           {kepError && (
-                            <div role="alert" style={{ background: '#fef2f2', border: '1px solid #fecaca', color: '#991b1b', borderRadius: '8px', padding: '12px 16px', fontSize: '13.5px', lineHeight: 1.4 }}>
+                            <div role="alert" style={{ background: '#fef2f2', border: '1px solid #fecaca', color: '#991b1b', borderRadius: '8px', padding: '12px 16px', fontSize: '13.5px', lineHeight: 1.45 }}>
                               {kepError}
                             </div>
                           )}
@@ -1581,7 +1463,7 @@ export const Application: React.FC = () => {
                   {step < 5 ? (
                     <button className="btn btn-primary" onClick={nextStep}>Далі</button>
                   ) : (
-                    <button className="btn btn-primary" onClick={submitApplication} disabled={isSubmitting || !isSigned || !emailVerified}>
+                    <button className="btn btn-primary" onClick={submitApplication} disabled={isSubmitting || !isSigned}>
                       {isSubmitting ? 'Реєстрація заяви...' : 'Відправити підписану заяву'}
                     </button>
                   )}

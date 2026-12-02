@@ -101,7 +101,7 @@ test('buildSignatureDetails marks the result as verified by the server', () => {
   assert.match(d.type, /КЕП/);
 });
 
-test('normalizeSignature accepts binary, base64-text and PEM .p7s files', async () => {
+test('normalizeSignature accepts binary, base64-text, PEM .p7s and ASiC ZIP files', async () => {
   const { normalizeSignature } = await import('./application.js');
   const der = Buffer.from([0x30, 0x82, 0x01, 0x02, 0x06, 0x09]);
   const b64 = der.toString('base64');
@@ -109,20 +109,29 @@ test('normalizeSignature accepts binary, base64-text and PEM .p7s files', async 
   assert.equal(normalizeSignature(Buffer.from(b64).toString('base64')), b64);
   const pem = `-----BEGIN PKCS7-----\n${b64}\n-----END PKCS7-----\n`;
   assert.equal(normalizeSignature(Buffer.from(pem).toString('base64')), b64);
+  const zip = Buffer.from([0x50, 0x4b, 0x03, 0x04, 0x14, 0x00]);
+  const zipB64 = zip.toString('base64');
+  assert.equal(normalizeSignature(zipB64), zipB64);
+  assert.equal(normalizeSignature(Buffer.from(zipB64).toString('base64')), zipB64);
   assert.throws(() => normalizeSignature(Buffer.from('hello world').toString('base64')), ApplicationError);
   assert.throws(() => normalizeSignature(''), ApplicationError);
 });
 
-test('describeSigner summarises a verified signer', async () => {
+test('describeSigner summarises CAdES and ASiC verified signers', async () => {
   const { describeSigner } = await import('./application.js');
-  const d = describeSigner({
+  const base = {
     signer: { cn: 'Іваненко Петро', fullName: 'Іваненко Петро Іванович', drfo: '1', edrpou: '', org: '', title: '', issuerCN: 'КНЕДП', serial: 'S' },
     time: { signTimeStamp: '2026-12-01T10:00:00.000Z', time: null, isTimeStamp: false },
-    certificate: { isQSCD: false, validFrom: 'a', validTo: 'b', isTimeStampAuthority: false },
-    signType: 1
-  });
+    certificate: { isQSCD: false, validFrom: 'a', validTo: 'b', isTimeStampAuthority: false }
+  };
+  const d = describeSigner({ ...base, signType: 1 });
   assert.equal(d.name, 'Іваненко Петро Іванович');
   assert.equal(d.format, 'CAdES-BES');
   assert.match(d.level, /Удосконалений/);
   assert.equal(d.timeIsTimestamp, true);
+
+  const asicCades = describeSigner({ ...base, container: 'ASiC-E', asicSignType: 1, signType: 16 });
+  assert.equal(asicCades.format, 'ASiC-E (CAdES-X Long)');
+  const asicXades = describeSigner({ ...base, container: 'ASiC-S', asicSignType: 2, signType: 4 });
+  assert.equal(asicXades.format, 'ASiC-S (XAdES-B-T)');
 });

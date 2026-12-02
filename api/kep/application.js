@@ -165,23 +165,40 @@ export function checkSigningTime(result, payload, now = Date.now()) {
   return new Date(signedAt).toISOString();
 }
 
+const isDer = (buf) => buf.length > 0 && buf[0] === 0x30;
+const isZip = (buf) => buf.length >= 4 && buf[0] === 0x50 && buf[1] === 0x4b && buf[2] === 0x03 && buf[3] === 0x04;
+
 /**
- * Returns the signature as base64 of its DER bytes. Accepts the uploaded file bytes (base64) of a binary .p7s,
- * a .p7s saved as base64 text, or a PEM file.
+ * Returns the signature as base64 of its binary bytes (DER for CAdES .p7s or ZIP for ASiC .asice/.asics).
+ * Accepts binary .p7s / .asice / .asics, base64-encoded text, or PEM files.
  */
 export function normalizeSignature(fileBase64) {
   const raw = Buffer.from(String(fileBase64 || ''), 'base64');
   if (raw.length === 0) fail('Файл підпису порожній.');
-  if (raw[0] === 0x30) return raw.toString('base64');
+  if (isDer(raw) || isZip(raw)) return raw.toString('base64');
   const text = raw.toString('latin1').replace(/-----(BEGIN|END)[^-]*-----/g, '').replace(/\s+/g, '');
   if (/^[A-Za-z0-9+/]+=*$/.test(text)) {
-    const der = Buffer.from(text, 'base64');
-    if (der.length > 0 && der[0] === 0x30) return der.toString('base64');
+    const decoded = Buffer.from(text, 'base64');
+    if (isDer(decoded) || isZip(decoded)) return decoded.toString('base64');
   }
-  fail('Файл не схожий на підпис CAdES (.p7s). Оберіть формат CAdES під час підписання.');
+  fail('Файл не схожий на підпис CAdES (.p7s) або ASiC (.asice, .asics). Оберіть формат CAdES або ASiC під час підписання.');
 }
 
-/** Short public description of one verified signer (for the verification page). */
+const SIGN_TYPES = { 1: 'CAdES-BES', 4: 'CAdES-T', 8: 'CAdES-C', 16: 'CAdES-X Long', 128: 'CAdES-X Long Trusted', 144: 'CAdES-X Long Trusted' };
+const XADES_LEVELS = { 1: 'XAdES-B-B', 4: 'XAdES-B-T', 16: 'XAdES-B-LT', 32: 'XAdES-B-LTA' };
+const KEY_TYPES = { 1: 'ДСТУ 4145', 2: 'RSA', 4: 'ECDSA' };
+
+export function formatSignatureStandard(s) {
+  if (s.container === 'ASiC-S' || s.container === 'ASiC-E') {
+    const inner = s.asicSignType === 2
+      ? (XADES_LEVELS[s.signType] || `XAdES (рівень ${s.signType})`)
+      : (SIGN_TYPES[s.signType] || `CAdES (тип ${s.signType})`);
+    return `${s.container} (${inner})`;
+  }
+  return SIGN_TYPES[s.signType] || `CAdES (тип ${s.signType})`;
+}
+
+/** Short description of one verified signer (for the admin verification tab). */
 export function describeSigner(s) {
   return {
     name: s.signer.fullName || s.signer.cn,
@@ -194,7 +211,7 @@ export function describeSigner(s) {
     level: s.certificate.isQSCD
       ? 'Кваліфікований електронний підпис (КЕП)'
       : 'Удосконалений електронний підпис на основі кваліфікованого сертифіката',
-    format: SIGN_TYPES[s.signType] || `CAdES (тип ${s.signType})`,
+    format: formatSignatureStandard(s),
     signedAt: s.time.signTimeStamp || s.time.time || null,
     timeIsTimestamp: Boolean(s.time.signTimeStamp || s.time.isTimeStamp),
     certValidFrom: s.certificate.validFrom,
@@ -202,9 +219,6 @@ export function describeSigner(s) {
     isTimeStampAuthority: s.certificate.isTimeStampAuthority
   };
 }
-
-const SIGN_TYPES = { 1: 'CAdES-BES', 4: 'CAdES-T', 8: 'CAdES-C', 16: 'CAdES-X Long', 128: 'CAdES-X Long Trusted', 144: 'CAdES-X Long Trusted' };
-const KEY_TYPES = { 1: 'ДСТУ 4145', 2: 'RSA', 4: 'ECDSA' };
 
 /** Builds the signature_details object stored with the application (shape of src/lib/database.types.ts). */
 export function buildSignatureDetails({ result, signedAt, signedData, signature, documents, verifiedAt }) {
@@ -214,7 +228,7 @@ export function buildSignatureDetails({ result, signedAt, signedData, signature,
     type: qualified
       ? 'Кваліфікований електронний підпис (КЕП)'
       : 'Удосконалений електронний підпис на основі кваліфікованого сертифіката',
-    standard: `${SIGN_TYPES[result.signType] || `CAdES (тип ${result.signType})`}, ${KEY_TYPES[result.certificate.publicKeyType] || 'алгоритм невідомий'}`,
+    standard: `${formatSignatureStandard(result)}, ${KEY_TYPES[result.certificate.publicKeyType] || 'алгоритм невідомий'}`,
     signerName: result.signer.fullName || result.signer.cn,
     signerDrfo: result.signer.drfo || '',
     issuer: result.signer.issuerCN,

@@ -1,10 +1,8 @@
 // Small server-side api for the LMS portal.
-// It is the only place that holds the Supabase service_role key and the SMTP password.
-//   POST   /api/otp/send          { email, name }          -> mails a 6-digit code
-//   POST   /api/otp/verify        { email, code }          -> marks the code as verified
+// It is the only place that holds the Supabase service_role key.
 //   POST   /api/applications      { signedData, signature, documents } -> verifies the KEP signature
 //                                  (IIT library, OCSP) and stores the application; returns its number
-//   POST   /api/kep/verify        { signature, file? }     -> staff check of any CAdES signature (.p7s)
+//   POST   /api/kep/verify        { signature, file? }     -> staff check of any CAdES (.p7s) or ASiC (.asice/.asics) signature
 //   POST   /api/admin/users       { email, password, name, role, testPermission }
 //   PATCH  /api/admin/users/:id   { name?, email?, password?, role?, testPermission? }
 //   DELETE /api/admin/users/:id
@@ -13,9 +11,7 @@
 // /api/kep/verify requires a staff session (role admin or teacher).
 
 import http from 'node:http';
-import crypto from 'node:crypto';
 import { createClient } from '@supabase/supabase-js';
-import nodemailer from 'nodemailer';
 import { warmUp, verifierStatus, verifySignature, KepVerifierError } from './kep/index.js';
 import {
   ApplicationError, parseSignedPayload, matchDocuments, signerMatchesApplicant,
@@ -34,15 +30,7 @@ function required(name) {
 const PORT = Number(process.env.PORT || 8787);
 const SUPABASE_URL = process.env.SUPABASE_URL || 'http://kong:8000';
 const SERVICE_ROLE_KEY = required('SERVICE_ROLE_KEY');
-const OTP_SECRET = required('OTP_SECRET');
-const SMTP_USER = required('SMTP_USER');
-const SMTP_PASS = required('SMTP_PASS');
-const SMTP_HOST = process.env.SMTP_HOST || 'smtp.gmail.com';
-const SMTP_PORT = Number(process.env.SMTP_PORT || 465);
-const MAIL_FROM_NAME = process.env.MAIL_FROM_NAME || 'Кваліфікаційний центр КЗ «ЗОІППО» ЗОР';
 
-const CODE_TTL_MINUTES = 10;
-const MAX_VERIFY_ATTEMPTS = 5;
 const ROLES = new Set(['user', 'teacher', 'admin']);
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 // Uploaded scans travel as base64 inside the JSON body (30 MB of files -> about 40 MB of base64).
@@ -57,22 +45,12 @@ const db = createClient(SUPABASE_URL, SERVICE_ROLE_KEY, {
   auth: { persistSession: false, autoRefreshToken: false, detectSessionInUrl: false }
 });
 
-const mailer = nodemailer.createTransport({
-  host: SMTP_HOST,
-  port: SMTP_PORT,
-  secure: SMTP_PORT === 465,
-  auth: { user: SMTP_USER, pass: SMTP_PASS }
-});
-
 class HttpError extends Error {
   constructor(status, message) {
     super(message);
     this.status = status;
   }
 }
-
-const hashCode = (email, code) =>
-  crypto.createHmac('sha256', OTP_SECRET).update(`${email}:${code}`).digest('hex');
 
 const normalizeEmail = (value) => String(value || '').trim().toLowerCase();
 
@@ -106,98 +84,6 @@ function send(res, status, body) {
   res.end(JSON.stringify(body));
 }
 
-async function count(query) {
-  const { count: n, error } = await query;
-  if (error) throw new HttpError(500, 'Помилка бази даних');
-  return n || 0;
-}
-
-// --- Email codes --------------------------------------------------------------
-
-async function otpSend(req, body) {
-  const email = normalizeEmail(body.email);
-  const name = String(body.name || 'Заявник').slice(0, 120);
-  if (!EMAIL_RE.test(email) || email.length > 254) throw new HttpError(400, 'Некоректна адреса email');
-
-  const ip = req.headers['x-real-ip'] || req.socket.remoteAddress || '';
-  const minuteAgo = new Date(Date.now() - 60 * 1000).toISOString();
-  const hourAgo = new Date(Date.now() - 60 * 60 * 1000).toISOString();
-  const base = () => db.from('email_codes').select('id', { count: 'exact', head: true });
-
-  if (await count(base().eq('email', email).gt('created_at', minuteAgo)) > 0) {
-    throw new HttpError(429, 'Код уже надіслано. Повторити можна через хвилину.');
-  }
-  if (await count(base().eq('email', email).gt('created_at', hourAgo)) >= 5) {
-    throw new HttpError(429, 'Забагато запитів коду для цієї адреси. Спробуйте пізніше.');
-  }
-  if (ip && await count(base().eq('ip', ip).gt('created_at', hourAgo)) >= 20) {
-    throw new HttpError(429, 'Забагато запитів. Спробуйте пізніше.');
-  }
-
-  const code = String(crypto.randomInt(0, 1_000_000)).padStart(6, '0');
-  const { data: row, error } = await db.from('email_codes').insert({
-    email,
-    code_hash: hashCode(email, code),
-    ip,
-    expires_at: new Date(Date.now() + CODE_TTL_MINUTES * 60 * 1000).toISOString()
-  }).select('id').single();
-  if (error) throw new HttpError(500, 'Помилка бази даних');
-
-  try {
-    await mailer.sendMail({
-      from: { name: MAIL_FROM_NAME, address: SMTP_USER },
-      to: email,
-      subject: 'Код підтвердження для подання заяви до Кваліфікаційного центру',
-      text:
-        `Шановний(а) ${name}!\n\n` +
-        `Ваш одноразовий код підтвердження email для подання заяви про присвоєння та/або підтвердження професійної кваліфікації:\n\n` +
-        `${code}\n\n` +
-        `Код дійсний протягом ${CODE_TTL_MINUTES} хвилин. Якщо ви не подавали заяву, проігноруйте цей лист.\n\n` +
-        `З повагою,\nКваліфікаційний центр КЗ «ЗОІППО» ЗОР`
-    });
-  } catch (err) {
-    console.error('SMTP error:', err.message);
-    await db.from('email_codes').delete().eq('id', row.id);
-    throw new HttpError(502, 'Не вдалося надіслати лист. Перевірте адресу або спробуйте пізніше.');
-  }
-  return { ok: true };
-}
-
-async function otpVerify(body) {
-  const email = normalizeEmail(body.email);
-  const code = String(body.code || '').trim();
-  if (!EMAIL_RE.test(email) || !/^\d{6}$/.test(code)) throw new HttpError(400, 'Невірний код');
-
-  const { data: row, error } = await db.from('email_codes')
-    .select('id, code_hash, attempts, expires_at')
-    .eq('email', email)
-    .is('verified_at', null)
-    .is('used_at', null)
-    .order('created_at', { ascending: false })
-    .limit(1)
-    .maybeSingle();
-  if (error) throw new HttpError(500, 'Помилка бази даних');
-  if (!row || new Date(row.expires_at).getTime() < Date.now()) {
-    throw new HttpError(400, 'Код недійсний або прострочений. Надішліть новий.');
-  }
-  if (row.attempts >= MAX_VERIFY_ATTEMPTS) {
-    throw new HttpError(429, 'Забагато невдалих спроб. Надішліть новий код.');
-  }
-
-  const expected = Buffer.from(row.code_hash, 'hex');
-  const actual = Buffer.from(hashCode(email, code), 'hex');
-  if (!crypto.timingSafeEqual(expected, actual)) {
-    await db.from('email_codes').update({ attempts: row.attempts + 1 }).eq('id', row.id);
-    throw new HttpError(400, 'Невірний код');
-  }
-
-  const { error: updError } = await db.from('email_codes')
-    .update({ verified_at: new Date().toISOString() })
-    .eq('id', row.id);
-  if (updError) throw new HttpError(500, 'Помилка бази даних');
-  return { ok: true };
-}
-
 // --- Signed applications -------------------------------------------------------
 
 // Error codes of the IIT library that mean "try again later" rather than "bad signature".
@@ -217,15 +103,15 @@ async function runVerification(data, signature) {
     if (EU_TEMPORARY_ERRORS.has(err.euCode) || ['timeout', 'worker_exit', 'library_init', 'library_not_ready'].includes(err.code)) {
       throw new HttpError(503, 'Не вдалося перевірити статус сертифіката зараз. Спробуйте за кілька хвилин.');
     }
-    if (err.code === 'bad_format') throw new HttpError(400, 'Файл не є підписом CAdES (.p7s) або пошкоджений.');
+    if (err.code === 'bad_format') throw new HttpError(400, 'Файл не є підписом CAdES (.p7s) або ASiC (.asice, .asics) чи пошкоджений.');
     if (err.code === 'data_required') throw new HttpError(400, 'Підпис окремий від даних: додайте також підписаний файл.');
     if (err.code === 'signers_count') throw new HttpError(400, 'У файлі немає підписів.');
     throw new HttpError(400, `Підпис не пройшов перевірку${err.message ? `: ${err.message}` : ''}.`);
   }
 }
 
-// The signature comes from the sign widget (base64 of DER) or from a .p7s file the applicant made in
-// Дія / on id.gov.ua (base64 of the file bytes); both detached and enveloped CAdES are accepted.
+// The signature comes from the sign widget (base64 of DER) or from a .p7s / .asice / .asics file
+// the applicant made in Дія / on id.gov.ua (base64 of the file bytes); detached/enveloped CAdES and ASiC-S/E are accepted.
 async function submitSignedApplication(body) {
   const signedData = body.signedData;
   if (typeof body.signature !== 'string' || body.signature.length === 0 || body.signature.length > 4 * 1024 * 1024) {
@@ -238,15 +124,17 @@ async function submitSignedApplication(body) {
   if (!EMAIL_RE.test(email)) throw new HttpError(400, 'Некоректна адреса email');
   const documents = matchDocuments(payload.documents, body.documents);
 
-  // Cheap check before the expensive signature verification (the RPC checks it again atomically).
-  const hourAgo = new Date(Date.now() - 60 * 60 * 1000).toISOString();
-  const codes = await count(db.from('email_codes').select('id', { count: 'exact', head: true })
-    .eq('email', email).not('verified_at', 'is', null).is('used_at', null).gt('verified_at', hourAgo));
-  if (codes === 0) throw new HttpError(400, 'Підтвердіть email кодом з листа перед відправкою заяви.');
-
   const result = await runVerification(Buffer.from(signedData, 'utf8'), signature);
   if (result.signers.length !== 1) throw new HttpError(400, 'Заява має бути підписана одним підписувачем.');
-  // An enveloped signature must contain exactly this application file.
+  if (result.container === 'ASiC-S' || result.container === 'ASiC-E') {
+    if (!result.allContentCovered) {
+      throw new HttpError(400, 'Підпис у контейнері ASiC охоплює не всі файли. Підпишіть файл заяви ще раз.');
+    }
+    if (!Array.isArray(result.references) || result.references.length !== 1) {
+      throw new HttpError(400, 'Контейнер ASiC має містити лише один підписаний файл — файл заяви.');
+    }
+  }
+  // An enveloped CAdES or ASiC container must contain exactly this application file.
   if (result.internal && Buffer.from(result.data || '', 'base64').toString('utf8') !== signedData) {
     throw new HttpError(400, 'Підписаний файл не збігається з цією заявою. Підпишіть файл, завантажений на цій сторінці.');
   }
@@ -272,9 +160,6 @@ async function submitSignedApplication(body) {
     }
   });
   if (error || typeof number !== 'string') {
-    if (error?.message?.includes('email_not_verified')) {
-      throw new HttpError(400, 'Підтвердіть email кодом з листа перед відправкою заяви.');
-    }
     console.error('submit_application failed:', error?.message);
     throw new HttpError(500, 'Не вдалося зберегти заяву. Спробуйте ще раз.');
   }
@@ -289,7 +174,7 @@ async function submitSignedApplication(body) {
 // Staff-only check of a signature file: who signed, when, with which certificate, and whether the
 // certificate is valid (OCSP). Nothing is stored.
 async function verifyStandalone(body) {
-  if (typeof body.signature !== 'string' || body.signature.length === 0) throw new HttpError(400, 'Додайте файл підпису (.p7s).');
+  if (typeof body.signature !== 'string' || body.signature.length === 0) throw new HttpError(400, 'Додайте файл підпису (.p7s, .asice або .asics).');
   const signature = normalizeSignature(body.signature);
   let data = null;
   if (typeof body.file === 'string' && body.file.length > 0) {
@@ -300,7 +185,10 @@ async function verifyStandalone(body) {
   return {
     ok: true,
     valid: true,
+    container: result.container || 'CAdES',
     internal: result.internal,
+    contentName: result.contentName || null,
+    references: result.references || null,
     contentSize: result.internal ? Buffer.from(result.data || '', 'base64').length : data?.length ?? 0,
     content: result.internal ? result.data : null,
     offline: result.offline,
@@ -429,8 +317,6 @@ const server = http.createServer(async (req, res) => {
     const path = new URL(req.url, 'http://localhost').pathname;
 
     if (req.method === 'GET' && path === '/api/health') return send(res, 200, { ok: true, kep: verifierStatus().status });
-    if (req.method === 'POST' && path === '/api/otp/send') return send(res, 200, await otpSend(req, await readJson(req)));
-    if (req.method === 'POST' && path === '/api/otp/verify') return send(res, 200, await otpVerify(await readJson(req)));
     if (req.method === 'POST' && path === '/api/kep/verify') {
       await requireStaff(req);
       return send(res, 200, await verifyStandalone(await readJson(req, VERIFY_BODY_LIMIT)));

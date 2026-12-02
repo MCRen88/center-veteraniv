@@ -87,7 +87,7 @@ const check = (ok, label, extra = '') => {
 };
 
 (async () => {
-  const { verifyDetached, warmUp } = await import('./index.js');
+  const { verifyDetached, verifySignature, warmUp } = await import('./index.js');
   const app = await import('./application.js');
   const verifierReady = warmUp();
 
@@ -167,6 +167,39 @@ const check = (ok, label, extra = '') => {
     // A rejection must come from the signature check itself, not from a bad call (EU error 2 = bad parameter).
     const realRejection = typeof e.euCode === 'number' && e.euCode !== 2;
     check(realRejection, 'verifier rejects tampered data', `${e.code} ${e.euCode ?? ''} ${e.message}`.trim());
+  }
+
+  // ASiC-E (CAdES), ASiC-S (CAdES) and ASiC-E (XAdES) round-trip verification.
+  const asicCases = [
+    ['ASiC-E', iit.EU_ASIC_TYPE_E, iit.EU_ASIC_SIGN_TYPE_CADES, OFFLINE ? iit.EU_SIGN_TYPE_CADES_BES : iit.EU_SIGN_TYPE_CADES_X_LONG],
+    ['ASiC-S', iit.EU_ASIC_TYPE_S, iit.EU_ASIC_SIGN_TYPE_CADES, OFFLINE ? iit.EU_SIGN_TYPE_CADES_BES : iit.EU_SIGN_TYPE_CADES_X_LONG],
+    ['ASiC-E', iit.EU_ASIC_TYPE_E, iit.EU_ASIC_SIGN_TYPE_XADES, OFFLINE ? iit.EU_XADES_SIGN_LEVEL_B_B : iit.EU_XADES_SIGN_LEVEL_B_LT]
+  ];
+  for (const [label, asicType, signType, signLevel] of asicCases) {
+    const tag = `${label}/${signType === iit.EU_ASIC_SIGN_TYPE_XADES ? 'XAdES' : 'CAdES'}`;
+    try {
+      const ref = new iit.EndUserReference('zayava-test.json', new Uint8Array(data));
+      const asicB64 = euSign.ASiCSignData(asicType, signType, signLevel, [ref], true);
+      check(typeof asicB64 === 'string' && asicB64.length > 100, `test key signs ${tag}`, `${asicB64.length} base64 chars`);
+      const asicRes = await verifySignature(null, asicB64);
+      const extracted = Buffer.from(asicRes.data || '', 'base64').toString('utf8');
+      check(
+        asicRes.container === label && asicRes.allContentCovered && extracted === signedData && asicRes.contentName === 'zayava-test.json',
+        `verifier accepts valid ${tag} and extracts payload`,
+        `${app.formatSignatureStandard(asicRes)} | ref=${asicRes.contentName}`
+      );
+      // Corrupting a byte inside the ASiC container must fail verification.
+      const badZip = Buffer.from(asicB64, 'base64');
+      badZip[Math.floor(badZip.length / 2)] ^= 0xff;
+      try {
+        await verifySignature(null, badZip.toString('base64'));
+        check(false, `verifier rejects tampered ${tag}`);
+      } catch (e) {
+        check(true, `verifier rejects tampered ${tag}`, `${e.code} ${e.euCode ?? ''}`.trim());
+      }
+    } catch (e) {
+      check(false, `${tag} check`, `${e.code ?? ''} ${e.euCode ?? ''} ${e.message || e}`.trim());
+    }
   }
 
   if (SUBMIT_URL) {

@@ -101,9 +101,6 @@ interface AppContextType {
   addCase: (c: Omit<Case, 'id'>) => Promise<void>;
   updateCase: (id: number, c: Omit<Case, 'id'>) => Promise<void>;
   deleteCase: (id: number) => Promise<void>;
-  // Email verification (codes are generated and checked by the api service)
-  sendVerificationEmail: (toEmail: string, recipientName?: string) => Promise<{ success: boolean; message: string }>;
-  verifyEmailCode: (toEmail: string, code: string) => Promise<{ success: boolean; message: string }>;
   fetchData: () => Promise<void>;
   fetchVisitsData: () => Promise<void>;
 }
@@ -728,24 +725,6 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     }));
   };
 
-  const sendVerificationEmail = async (toEmail: string, recipientName: string = 'Заявник') => {
-    try {
-      await apiRequest('/otp/send', 'POST', { email: toEmail, name: recipientName });
-      return { success: true, message: `Код підтвердження надіслано на пошту ${toEmail}` };
-    } catch (e) {
-      return { success: false, message: errorMessage(e) };
-    }
-  };
-
-  const verifyEmailCode = async (toEmail: string, code: string) => {
-    try {
-      await apiRequest('/otp/verify', 'POST', { email: toEmail, code });
-      return { success: true, message: 'Email підтверджено' };
-    } catch (e) {
-      return { success: false, message: errorMessage(e) };
-    }
-  };
-
   return (
     <AppContext.Provider value={{ 
       state, 
@@ -769,8 +748,6 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       addCase, 
       updateCase, 
       deleteCase, 
-      sendVerificationEmail,
-      verifyEmailCode,
       loadApplicationDetails,
       fetchData,
       fetchVisitsData

@@ -196,10 +196,71 @@ function signerResult(signInfo, certificate, signType) {
   };
 }
 
-// Verifies every signer of a CAdES signature. An enveloped signature (data inside) is verified
-// as such and its data is returned; a detached one needs `data`.
+// Verifies every signer of a CAdES (.p7s) or ASiC-S / ASiC-E (.asics / .asice) signature.
+// An enveloped CAdES or ASiC container is verified with its embedded data and that data is returned;
+// a detached CAdES signature needs `data`.
 // Throws when a signature does not match the data, the chain does not lead to a trusted КНЕДП,
 // or the certificate status (OCSP) is bad or cannot be obtained.
+function isZip(bytes) {
+  return bytes.length >= 4 && bytes[0] === 0x50 && bytes[1] === 0x4b && bytes[2] === 0x03 && bytes[3] === 0x04;
+}
+
+function verifyAsic(context, sign) {
+  let asicType;
+  try {
+    asicType = euSign.ASiCGetASiCType(sign);
+  } catch (e) {
+    throw Object.assign(new Error(`Not an ASiC signature: ${e.message || e}`), { code: 'bad_format', step: 'ASiCGetASiCType' });
+  }
+  if (asicType !== iit.EU_ASIC_TYPE_S && asicType !== iit.EU_ASIC_TYPE_E) {
+    throw Object.assign(new Error(`Unknown ASiC type: ${asicType}`), { code: 'bad_format', step: 'ASiCGetASiCType' });
+  }
+  const container = asicType === iit.EU_ASIC_TYPE_S ? 'ASiC-S' : 'ASiC-E';
+  const asicSignType = step('ASiCGetSignType', () => euSign.ASiCGetSignType(sign));
+  const signsCount = step('ASiCGetSignsCount', () => euSign.ASiCGetSignsCount(sign));
+  if (signsCount < 1) {
+    throw Object.assign(new Error('The ASiC container has no signers'), { code: 'signers_count' });
+  }
+
+  const signers = [];
+  for (let i = 0; i < signsCount; i++) {
+    const signInfo = step('ASiCVerifyData', () => euSign.ASiCVerifyData(i, sign));
+    const certificate = step('CtxASiCGetSignerInfo', () => euSign.CtxASiCGetSignerInfo(context, i, sign));
+    const signType = step('ASiCGetSignLevel', () => euSign.ASiCGetSignLevel(i, sign));
+    const references = step('ASiCGetSignReferences', () => euSign.ASiCGetSignReferences(i, sign)) || [];
+    const allContentCovered = Boolean(step('ASiCIsAllContentCovered', () => euSign.ASiCIsAllContentCovered(i, sign)));
+    signers.push({
+      ...signerResult(signInfo, certificate, signType),
+      container,
+      asicSignType,
+      references,
+      allContentCovered
+    });
+  }
+
+  const references = signers[0].references || [];
+  let content = null;
+  let contentName = null;
+  if (references.length === 1) {
+    contentName = references[0];
+    const refBytes = step('ASiCGetReference', () => euSign.ASiCGetReference(sign, contentName));
+    content = refBytes ? Buffer.from(refBytes).toString('base64') : null;
+  }
+
+  return {
+    ...signers[0],
+    signers,
+    container,
+    asicSignType,
+    internal: true,
+    references,
+    allContentCovered: signers.every((s) => s.allContentCovered),
+    contentName,
+    data: content,
+    offline: OFFLINE
+  };
+}
+
 function verify(data, signBase64) {
   ensureInitialized();
   // The vendor samples pass the signature as bytes; every call below accepts Uint8Array.
@@ -207,6 +268,8 @@ function verify(data, signBase64) {
 
   const context = step('CtxCreate', () => euSign.CtxCreate());
   try {
+    if (isZip(sign)) return verifyAsic(context, sign);
+
     let internal;
     try {
       internal = euSign.IsDataInSignedDataAvailable(sign);
@@ -230,14 +293,18 @@ function verify(data, signBase64) {
       if (internal && content === null) content = signInfo.GetData();
       const certificate = step('CtxGetSignerInfo', () => euSign.CtxGetSignerInfo(context, i, sign));
       const signType = step('GetSignType', () => euSign.GetSignType(i, sign));
-      signers.push(signerResult(signInfo, certificate, signType));
+      signers.push({ ...signerResult(signInfo, certificate, signType), container: 'CAdES' });
     }
 
     return {
       // The first signer is kept at the top level for the application flow.
       ...signers[0],
       signers,
+      container: 'CAdES',
       internal,
+      contentName: null,
+      references: null,
+      allContentCovered: true,
       data: content ? Buffer.from(content).toString('base64') : null,
       offline: OFFLINE
     };

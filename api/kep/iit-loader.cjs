@@ -20,8 +20,9 @@ const FILES = ['euscpt.js', 'euscpm.js', 'euscp.js'];
 function loadIitLibrary(libDir, { maxDataMb = 5, onInitialized }) {
   if (globalThis.EUSignCP) return globalThis;
   // The Emscripten runtime detects Node by `typeof require === 'function'` and uses it for fs, http, https,
-  // child_process (synchronous XMLHttpRequest polyfill); scripts run by vm have no `require` of their own.
+  // child_process (synchronous XMLHttpRequest polyfill); scripts run by vm have no `require` or `__dirname`.
   globalThis.require = require;
+  globalThis.__dirname = libDir;
   // Read by euscpt.js before it sizes the library memory (vendor default: 5 MB).
   globalThis.EU_MAX_DATA_SIZE_MB = maxDataMb;
   // Called by the library (by name, from the global scope) when its module is ready.

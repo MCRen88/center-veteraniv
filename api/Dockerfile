@@ -9,9 +9,11 @@ ARG IIT_CAS_URL=https://iit.com.ua/download/productfiles/CAs.json
 RUN set -eu; \
     curl -fsSL --retry 3 -o /tmp/iit.zip "$IIT_JS_URL"; \
     echo "$IIT_JS_SHA256  /tmp/iit.zip" | sha256sum -c -; \
-    unzip -q /tmp/iit.zip 'Usage/NodeJS/lib/*' 'Usage/NodeJS/data/*' -d /tmp/iit; \
+    unzip -q /tmp/iit.zip 'Modules/euscpt.js' 'Modules/euscpm.js' 'Modules/euscp.ex.js' 'Usage/NodeJS/data/*' -d /tmp/iit; \
     mkdir -p /out/lib /out/data /out/data-test; \
-    cp /tmp/iit/Usage/NodeJS/lib/euscpt.js /tmp/iit/Usage/NodeJS/lib/euscpm.js /tmp/iit/Usage/NodeJS/lib/euscp.js /out/lib/; \
+    # Use the extended build (euscp.ex.js) so ASiC-S / ASiC-E (CAdES & XAdES) work alongside CAdES.
+    cp /tmp/iit/Modules/euscpt.js /tmp/iit/Modules/euscpm.js /out/lib/; \
+    cp /tmp/iit/Modules/euscp.ex.js /out/lib/euscp.js; \
     cp /tmp/iit/Usage/NodeJS/data/CAs.Test.json /out/data-test/CAs.json; \
     cp /tmp/iit/Usage/NodeJS/data/CACertificates.Test.p7b /out/data-test/CACertificates.p7b; \
     curl -fsSL --retry 3 -o /out/data/CACertificates.p7b "$IIT_CA_CERTS_URL"; \
