@@ -111,11 +111,11 @@ function applySettings() {
     }
   }
 
-  // Node has no CORS limits: requests go straight to the КНЕДП servers.
+  // Node has no CORS limits: register every КНЕДП host (not only those with browser directAccess/CORS)
+  // so OCSP/TSP requests go straight to all 33 CAs (including UkrSibbank, Ukrgasbank, Oschadbank, monobank, etc.).
   euSign.SetXMLHTTPDirectAccess(true);
   const hosts = new Set([CZO_SERVER]);
   for (const ca of CAs) {
-    if (!ca.directAccess) continue;
     for (const uri of [ca.address, ca.tspAddress, ca.cmpAddress, ca.ocspAccessPointAddress]) {
       const host = hostOf(uri);
       if (host) hosts.add(host);
