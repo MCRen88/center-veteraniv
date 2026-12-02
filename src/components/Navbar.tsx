@@ -280,7 +280,6 @@ export const Navbar: React.FC = () => {
               <NavLink to="/application" className={({isActive}) => isActive ? "nav-link active" : "nav-link"} onClick={() => setMobileMenuOpen(false)}>Подати заяву</NavLink>
             )}
             <NavLink to="/registry" className={({isActive}) => isActive ? "nav-link active" : "nav-link"} onClick={() => setMobileMenuOpen(false)}>Реєстр</NavLink>
-            <NavLink to="/verify" className={({isActive}) => isActive ? "nav-link active" : "nav-link"} onClick={() => setMobileMenuOpen(false)}>Перевірка КЕП</NavLink>
             
             {state.currentUser ? (
               <>

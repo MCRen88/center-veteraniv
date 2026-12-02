@@ -13,14 +13,14 @@ Date: 2026-12-01
   or PEM is accepted too. No ІСЕІ contract is needed. The page must stay open between download and upload.
 - **`widget`.** The IIT sign widget inside the page (described below). Needs the origin registered (paid ІСЕІ contract).
 
-## Public signature check (`/verify`)
+## Admin signature check (AdminDashboard -> «Перевірка КЕП»)
 
-`src/pages/VerifyKep.tsx` + `POST /api/kep/verify`: anyone can upload a `.p7s` (and the signed file for a
+`src/pages/admin/VerifyKepTab.tsx` + `POST /api/kep/verify`: staff (`admin` or `teacher` JWT required) can upload a `.p7s` (and the signed file for a
 detached signature, up to 20 MB). The server verifies every signer with the same IIT worker (signature, chain to a
 КНЕДП at signing time, OCSP status) and returns signer, provider, КЕП/УЕП level, format, signing time and
 certificate validity. Nothing is stored; nginx limits the route to 10 requests per minute per IP.
 This is a technical check with the certified IIT library and the current КНЕДП list, not a legal validation report;
-the page links to [id.gov.ua/verifyeu](https://id.gov.ua/verifyeu) for an official report sealed by КНЕДП «Дія».
+the tab links to [id.gov.ua/verifyeu](https://id.gov.ua/verifyeu) for an official report sealed by КНЕДП «Дія».
 
 ## How it works (since 2026-12-01)
 

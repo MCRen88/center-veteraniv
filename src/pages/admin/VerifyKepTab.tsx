@@ -1,7 +1,7 @@
 import React, { useState } from 'react';
-import { apiRequest } from '../lib/api';
+import { apiRequest } from '../../lib/api';
 
-// Public check of a CAdES signature (.p7s). The api service verifies it with the IIT library:
+// Staff-only check of a CAdES signature (.p7s). The api service verifies it with the IIT library:
 // the signature itself, the certificate chain up to a КНЕДП and the certificate status (OCSP).
 // Nothing is stored.
 
@@ -44,7 +44,7 @@ const toBase64 = async (file: File) => {
 
 const fmt = (value: string | null) => (value ? new Date(value).toLocaleString('uk-UA') : '—');
 
-export const VerifyKep: React.FC = () => {
+export const VerifyKepTab: React.FC = () => {
   const [signatureFile, setSignatureFile] = useState<File | null>(null);
   const [dataFile, setDataFile] = useState<File | null>(null);
   const [busy, setBusy] = useState(false);
@@ -84,14 +84,14 @@ export const VerifyKep: React.FC = () => {
   };
 
   return (
-    <section className="container mt-5 mb-5" style={{ maxWidth: '820px' }}>
-      <h2 className="text-center mb-3">Перевірка електронного підпису</h2>
-      <p className="text-center mb-5" style={{ lineHeight: 1.5 }}>
-        Перевірте файл, підписаний кваліфікованим електронним підписом (формат CAdES, файл <code>.p7s</code>).
-        Файли не зберігаються на порталі.
-      </p>
-
+    <div style={{ maxWidth: '820px' }}>
       <div className="card" style={{ padding: '24px' }}>
+        <h3 className="mb-2">Перевірка електронного підпису</h3>
+        <p className="text-muted mb-4" style={{ lineHeight: 1.5, fontSize: '14px' }}>
+          Перевірте файл, підписаний кваліфікованим електронним підписом (формат CAdES, файл <code>.p7s</code>).
+          Файли не зберігаються на порталі.
+        </p>
+
         <div className="form-group">
           <label className="form-label" htmlFor="verify-signature">Файл підпису (.p7s) *</label>
           <input
@@ -173,6 +173,6 @@ export const VerifyKep: React.FC = () => {
           <a href="https://id.gov.ua/verifyeu" target="_blank" rel="noopener noreferrer">id.gov.ua/verifyeu</a>.
         </p>
       </div>
-    </section>
+    </div>
   );
 };

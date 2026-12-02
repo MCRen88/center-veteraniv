@@ -11,7 +11,6 @@ const Booklet = lazy(() => import('./pages/Booklet').then(m => ({ default: m.Boo
 const Test = lazy(() => import('./pages/Test').then(m => ({ default: m.Test })));
 const Application = lazy(() => import('./pages/Application').then(m => ({ default: m.Application })));
 const Registry = lazy(() => import('./pages/Registry').then(m => ({ default: m.Registry })));
-const VerifyKep = lazy(() => import('./pages/VerifyKep').then(m => ({ default: m.VerifyKep })));
 const Login = lazy(() => import('./pages/Login').then(m => ({ default: m.Login })));
 const UserDashboard = lazy(() => import('./pages/UserDashboard').then(m => ({ default: m.UserDashboard })));
 const AdminDashboard = lazy(() => import('./pages/AdminDashboard').then(m => ({ default: m.AdminDashboard })));
@@ -29,7 +28,6 @@ export const App: React.FC = () => {
             <Route path="test" element={<Test />} />
             <Route path="application" element={<Application />} />
             <Route path="registry" element={<Registry />} />
-            <Route path="verify" element={<VerifyKep />} />
             <Route path="login" element={<Login />} />
             <Route path="dashboard" element={<UserDashboard />} />
             <Route path="admin" element={<AdminDashboard />} />

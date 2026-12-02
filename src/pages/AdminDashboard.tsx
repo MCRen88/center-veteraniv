@@ -16,6 +16,7 @@ import {
 } from './admin/printDocuments';
 import { VisitsTab } from './admin/VisitsTab';
 import { AnalyticsTab } from './admin/AnalyticsTab';
+import { VerifyKepTab } from './admin/VerifyKepTab';
 import { getBehaviorProfile } from '../utils/testAnalytics';
 import { supabase } from '../lib/supabase';
 
@@ -43,7 +44,7 @@ export const AdminDashboard: React.FC = () => {
     loadApplicationDetails
   } = useAppContext();
   const navigate = useNavigate();
-  const [activeTab, setActiveTab] = useState<'users' | 'visits' | 'applications' | 'tests' | 'registry' | 'analytics'>('users');
+  const [activeTab, setActiveTab] = useState<'users' | 'visits' | 'applications' | 'tests' | 'registry' | 'analytics' | 'kep'>('users');
   const [testsSubTab, setTestsSubTab] = useState<'questions' | 'cases'>('questions');
 
   // Two-step application delete states
@@ -986,6 +987,9 @@ export const AdminDashboard: React.FC = () => {
           <div className={`admin-tab ${activeTab === 'analytics' ? 'active' : ''}`} onClick={() => setActiveTab('analytics')}>
             Аналітика та статистика
           </div>
+          <div className={`admin-tab ${activeTab === 'kep' ? 'active' : ''}`} onClick={() => setActiveTab('kep')}>
+            Перевірка КЕП
+          </div>
         </div>
 
         {activeTab === 'users' && (
@@ -1576,6 +1580,11 @@ export const AdminDashboard: React.FC = () => {
         {/* ANALYTICS TAB */}
         {activeTab === 'analytics' && (
           <AnalyticsTab users={state.users || []} />
+        )}
+
+        {/* KEP VERIFICATION TAB */}
+        {activeTab === 'kep' && (
+          <VerifyKepTab />
         )}
 
       </div>

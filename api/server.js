@@ -4,12 +4,13 @@
 //   POST   /api/otp/verify        { email, code }          -> marks the code as verified
 //   POST   /api/applications      { signedData, signature, documents } -> verifies the KEP signature
 //                                  (IIT library, OCSP) and stores the application; returns its number
-//   POST   /api/kep/verify        { signature, file? }     -> public check of any CAdES signature (.p7s)
+//   POST   /api/kep/verify        { signature, file? }     -> staff check of any CAdES signature (.p7s)
 //   POST   /api/admin/users       { email, password, name, role, testPermission }
 //   PATCH  /api/admin/users/:id   { name?, email?, password?, role?, testPermission? }
 //   DELETE /api/admin/users/:id
 //   GET    /api/health
 // Admin routes require "Authorization: Bearer <access token of a user with role admin>".
+// /api/kep/verify requires a staff session (role admin or teacher).
 
 import http from 'node:http';
 import crypto from 'node:crypto';
@@ -46,7 +47,7 @@ const ROLES = new Set(['user', 'teacher', 'admin']);
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 // Uploaded scans travel as base64 inside the JSON body (30 MB of files -> about 40 MB of base64).
 const APPLICATION_BODY_LIMIT = 45 * 1024 * 1024;
-// Public signature check: a file up to 20 MB plus its signature, as base64.
+// Staff signature check: a file up to 20 MB plus its signature, as base64.
 const VERIFY_BODY_LIMIT = 30 * 1024 * 1024;
 const VERIFY_MAX_FILE_BYTES = 20 * 1024 * 1024;
 // "1" = accept only signatures whose key is on a qualified device (QSCD), i.e. KEP in the strict sense.
@@ -285,9 +286,9 @@ async function submitSignedApplication(body) {
   };
 }
 
-// Public check of a signature file: who signed, when, with which certificate, and whether the
+// Staff-only check of a signature file: who signed, when, with which certificate, and whether the
 // certificate is valid (OCSP). Nothing is stored.
-async function verifyPublic(body) {
+async function verifyStandalone(body) {
   if (typeof body.signature !== 'string' || body.signature.length === 0) throw new HttpError(400, 'Додайте файл підпису (.p7s).');
   const signature = normalizeSignature(body.signature);
   let data = null;
@@ -311,7 +312,7 @@ async function verifyPublic(body) {
 
 // --- Admin user management ------------------------------------------------------
 
-async function requireAdmin(req) {
+async function requireRole(req, allowedRoles, forbiddenMessage) {
   const header = req.headers.authorization || '';
   const token = header.startsWith('Bearer ') ? header.slice(7) : '';
   if (!token) throw new HttpError(401, 'Потрібна авторизація');
@@ -320,9 +321,14 @@ async function requireAdmin(req) {
   if (error || !data?.user) throw new HttpError(401, 'Сесія недійсна. Увійдіть знову.');
 
   const { data: profile } = await db.from('profiles').select('role').eq('id', data.user.id).single();
-  if (profile?.role !== 'admin') throw new HttpError(403, 'Доступ лише для адміністратора');
+  if (!allowedRoles.has(profile?.role)) throw new HttpError(403, forbiddenMessage);
   return data.user;
 }
+
+const ADMIN_ROLES = new Set(['admin']);
+const STAFF_ROLES = new Set(['admin', 'teacher']);
+const requireAdmin = (req) => requireRole(req, ADMIN_ROLES, 'Доступ лише для адміністратора');
+const requireStaff = (req) => requireRole(req, STAFF_ROLES, 'Доступ лише для адміністратора або викладача');
 
 function validateUserFields(body, { partial }) {
   const out = {};
@@ -426,7 +432,8 @@ const server = http.createServer(async (req, res) => {
     if (req.method === 'POST' && path === '/api/otp/send') return send(res, 200, await otpSend(req, await readJson(req)));
     if (req.method === 'POST' && path === '/api/otp/verify') return send(res, 200, await otpVerify(await readJson(req)));
     if (req.method === 'POST' && path === '/api/kep/verify') {
-      return send(res, 200, await verifyPublic(await readJson(req, VERIFY_BODY_LIMIT)));
+      await requireStaff(req);
+      return send(res, 200, await verifyStandalone(await readJson(req, VERIFY_BODY_LIMIT)));
     }
     if (req.method === 'POST' && path === '/api/applications') {
       return send(res, 200, await submitSignedApplication(await readJson(req, APPLICATION_BODY_LIMIT)));

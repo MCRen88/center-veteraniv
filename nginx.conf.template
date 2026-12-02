@@ -107,7 +107,7 @@ server {
         proxy_set_header X-Real-IP $remote_addr;
     }
 
-    # Server-side api service: public KEP signature check (file up to 20 MB + .p7s, nothing is stored).
+    # Server-side api service: staff-only KEP signature check (admin/teacher JWT required, file up to 20 MB + .p7s, nothing is stored).
     location = /api/kep/verify {
         limit_req zone=lms_verify burst=5 nodelay;
         client_max_body_size 30m;
