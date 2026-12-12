@@ -19,6 +19,12 @@ if [ "${SKIP_PULL:-0}" != "1" ]; then
   git pull --ff-only
 fi
 
+# Stop before any change if the active nginx config lacks routes from nginx.conf.template
+# (a missing /api/... location answers 404). Set SKIP_NGINX_CHECK=1 to bypass.
+if [ "${SKIP_NGINX_CHECK:-0}" != "1" ]; then
+  ./scripts/check-nginx.sh
+fi
+
 # 2. Apply database migrations
 echo "🗄️ [2/4] Застосування нових міграцій бази даних..."
 # Applies only migrations that were not applied yet (see apply_migration.sh).
@@ -82,14 +88,6 @@ if [ ${#MISSING_MAIL_VARS[@]} -gt 0 ]; then
   echo "⚠️ Попередження: у .env не заповнено: ${MISSING_MAIL_VARS[*]} — листи про схвалення та вхідне тестування не надсилатимуться."
 else
   echo "✅ Змінні SITE_URL та SMTP у .env налаштовано."
-fi
-
-# Check that active Nginx config proxies /api/entrance/ (added in nginx.conf.template).
-NGINX_SITE="/etc/nginx/sites-available/lms.conf"
-if [ -f "$NGINX_SITE" ] && ! grep -q '/api/entrance/' "$NGINX_SITE"; then
-  echo "⚠️ Попередження: у $NGINX_SITE відсутній блок location ^~ /api/entrance/."
-  echo "   Оновіть конфіг Nginx із шаблону (з бекапом):"
-  echo "   sudo cp $NGINX_SITE ${NGINX_SITE}.bak && sudo cp nginx.conf.template $NGINX_SITE && sudo nginx -t && sudo systemctl reload nginx"
 fi
 
 # Restarting nginx or reloading configuration
