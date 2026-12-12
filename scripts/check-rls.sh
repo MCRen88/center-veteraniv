@@ -35,6 +35,8 @@ expect "гість не бачить заяв"                  '200|401|403' '"
 expect "гість не бачить результатів тестів"   '200|401|403' '"id"' "$API_URL/rest/v1/test_scores?select=id&limit=1"
 expect "гість не бачить профілів"              '200|401|403' '"id"' "$API_URL/rest/v1/profiles?select=id&limit=1"
 expect "гість не бачить відповідей тесту"      '200|401|403' '"correct"' "$API_URL/rest/v1/questions?select=correct&limit=1"
+expect "гість не читає вхідні питання"          '200|401|403' '"question"' "$API_URL/rest/v1/entrance_questions?select=question&limit=1"
+expect "гість не бачить спроби вхідного тесту"  '200|401|403' '"id"' "$API_URL/rest/v1/entrance_attempts?select=id&limit=1"
 expect "гість не додає кейси"                  '401|403' '' -X POST "$API_URL/rest/v1/cases" -d '{"title":"x"}'
 expect "гість не пише заяву напряму"           '401|403' '' -X POST "$API_URL/rest/v1/applications" -d '{"lname":"x"}'
 # Since migration 014 only the api service (service_role) may call submit_application.

@@ -67,6 +67,28 @@ else
     echo "✅ Збірка знаходиться в $TARGET_DIR/dist. Додаткове копіювання не потрібне."
 fi
 
+# Check SMTP & SITE_URL env vars required for approval/entrance-test emails (never print values).
+env_get() {
+  [ -f .env ] && grep -E "^$1=" .env | tail -1 | cut -d= -f2- | sed -e 's/^"//' -e 's/"$//' || true
+}
+MISSING_MAIL_VARS=()
+for var in SITE_URL SMTP_USER SMTP_PASS; do
+  [ -z "$(env_get "$var")" ] && MISSING_MAIL_VARS+=("$var")
+done
+if [ ${#MISSING_MAIL_VARS[@]} -gt 0 ]; then
+  echo "⚠️ Попередження: у .env не заповнено: ${MISSING_MAIL_VARS[*]} — листи про схвалення та вхідне тестування не надсилатимуться."
+else
+  echo "✅ Змінні SITE_URL та SMTP у .env налаштовано."
+fi
+
+# Check that active Nginx config proxies /api/entrance/ (added in nginx.conf.template).
+NGINX_SITE="/etc/nginx/sites-available/lms.conf"
+if [ -f "$NGINX_SITE" ] && ! grep -q '/api/entrance/' "$NGINX_SITE"; then
+  echo "⚠️ Попередження: у $NGINX_SITE відсутній блок location ^~ /api/entrance/."
+  echo "   Оновіть конфіг Nginx із шаблону (з бекапом):"
+  echo "   sudo cp $NGINX_SITE ${NGINX_SITE}.bak && sudo cp nginx.conf.template $NGINX_SITE && sudo nginx -t && sudo systemctl reload nginx"
+fi
+
 # Restarting nginx or reloading configuration
 echo "🔄 Перезапуск конфігурації Nginx..."
 if command -v systemctl &> /dev/null; then
