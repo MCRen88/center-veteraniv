@@ -15,6 +15,7 @@ const Login = lazy(() => import('./pages/Login').then(m => ({ default: m.Login }
 const UserDashboard = lazy(() => import('./pages/UserDashboard').then(m => ({ default: m.UserDashboard })));
 const AdminDashboard = lazy(() => import('./pages/AdminDashboard').then(m => ({ default: m.AdminDashboard })));
 const TestAnalysis = lazy(() => import('./pages/TestAnalysis').then(m => ({ default: m.TestAnalysis })));
+const EntranceTest = lazy(() => import('./pages/EntranceTest').then(m => ({ default: m.EntranceTest })));
 
 export const App: React.FC = () => {
   return (
@@ -32,6 +33,7 @@ export const App: React.FC = () => {
             <Route path="dashboard" element={<UserDashboard />} />
             <Route path="admin" element={<AdminDashboard />} />
             <Route path="test-analysis/:scoreId" element={<TestAnalysis />} />
+            <Route path="entrance-test/:token" element={<EntranceTest />} />
           </Route>
         </Routes>
       </BrowserRouter>

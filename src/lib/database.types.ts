@@ -87,6 +87,53 @@ export interface ApplicationRow {
   status: 'pending' | 'approved' | 'rejected';
   created_at: string;
   email_verified: boolean;
+  approved_at?: string | null;
+  approval_email_sent_at?: string | null;
+  entrance_test_enabled?: boolean;
+  entrance_test_token?: string | null;
+  entrance_test_opened_at?: string | null;
+  entrance_test_email_sent_at?: string | null;
+  entrance_test_completed_at?: string | null;
   // Loaded only for a single application (it carries the uploaded scans); may be a JSON string in old rows.
   signature_details?: SignatureDetails | string | null;
+}
+
+export interface EntranceEvaluatedQuestion {
+  id: number;
+  moduleId: string;
+  moduleName: string;
+  topicName: string | null;
+  questionType: 'single' | 'multiple' | 'boolean' | 'matching' | 'open';
+  question: string;
+  options: string[] | { left: string[]; right: string[] };
+  answer: number | number[] | string | null;
+  correctAnswer: number | number[] | null;
+  explanation: string | null;
+  isCorrect: boolean | null;
+  timeSpent: number;
+  changes: number;
+}
+
+export interface EntranceAttemptRow {
+  id: string;
+  application_id: string;
+  score: number;
+  max_auto_score: number;
+  open_questions_count: number;
+  open_review_status: 'pending' | 'reviewed' | 'not_applicable';
+  open_score: number | null;
+  reviewer_comment: string | null;
+  reviewed_by: string | null;
+  reviewed_at: string | null;
+  terminated: boolean;
+  details: {
+    questions?: EntranceEvaluatedQuestion[];
+    moduleBreakdown?: { moduleId: string; moduleName: string; score: number; maxAutoScore: number; openCount: number }[];
+    totalTime?: number;
+    tabSwitches?: number;
+    terminated?: boolean;
+    percentage?: number;
+    level?: string;
+  } | null;
+  created_at: string;
 }

@@ -10,6 +10,7 @@ export default defineConfig({
       '/api/admin': { target: process.env.API_DEV_URL || 'http://localhost:8787', changeOrigin: true },
       '/api/otp': { target: process.env.API_DEV_URL || 'http://localhost:8787', changeOrigin: true },
       '/api/applications': { target: process.env.API_DEV_URL || 'http://localhost:8787', changeOrigin: true },
+      '/api/entrance': { target: process.env.API_DEV_URL || 'http://localhost:8787', changeOrigin: true },
       '/api/kep': { target: process.env.API_DEV_URL || 'http://localhost:8787', changeOrigin: true },
       '/api/tts': {
         target: 'https://translate.google.com',

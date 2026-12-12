@@ -6,17 +6,26 @@
 //   POST   /api/admin/users       { email, password, name, role, testPermission }
 //   PATCH  /api/admin/users/:id   { name?, email?, password?, role?, testPermission? }
 //   DELETE /api/admin/users/:id
+//   POST   /api/admin/applications/:id/approve
+//   POST   /api/admin/applications/:id/entrance-test { enabled, sendEmail? }
+//   GET    /api/admin/entrance-attempts
+//   PATCH  /api/admin/entrance-attempts/:id/review   { openScore?, reviewerComment?, status? }
+//   GET    /api/entrance/:token
+//   POST   /api/entrance/:token/submit
 //   GET    /api/health
 // Admin routes require "Authorization: Bearer <access token of a user with role admin>".
-// /api/kep/verify requires a staff session (role admin or teacher).
+// /api/kep/verify and /api/admin/entrance-attempts* require a staff session (role admin or teacher).
 
 import http from 'node:http';
+import crypto from 'node:crypto';
 import { createClient } from '@supabase/supabase-js';
 import { warmUp, verifierStatus, verifySignature, KepVerifierError } from './kep/index.js';
 import {
   ApplicationError, parseSignedPayload, matchDocuments, signerMatchesApplicant,
   checkSigningTime, buildSignatureDetails, normalizeSignature, describeSigner
 } from './kep/application.js';
+import { sendApplicationApprovedEmail, sendEntranceTestOpenedEmail } from './mailer.js';
+import { ENTRANCE_TIME_LIMIT_SECONDS, sanitizePublicQuestion, gradeEntranceSubmission } from './entrance.js';
 
 function required(name) {
   const value = process.env[name];
@@ -30,6 +39,14 @@ function required(name) {
 const PORT = Number(process.env.PORT || 8787);
 const SUPABASE_URL = process.env.SUPABASE_URL || 'http://kong:8000';
 const SERVICE_ROLE_KEY = required('SERVICE_ROLE_KEY');
+const CONFIGURED_SITE_URL = (process.env.SITE_URL || '').trim().replace(/\/+$/, '');
+
+function resolveSiteUrl(req) {
+  if (CONFIGURED_SITE_URL) return CONFIGURED_SITE_URL;
+  const origin = req?.headers?.origin;
+  if (typeof origin === 'string' && /^https?:\/\//i.test(origin)) return origin.replace(/\/+$/, '');
+  return 'http://localhost:5173';
+}
 
 const ROLES = new Set(['user', 'teacher', 'admin']);
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
@@ -308,9 +325,293 @@ async function deleteUser(admin, userId) {
   return { ok: true };
 }
 
+// --- Application approval & Entrance testing -----------------------------------
+
+const ENTRANCE_TOKEN_RE = /^[0-9a-f]{32,64}$/i;
+
+function formatApplicantName(app) {
+  return [app.lname, app.fname, app.mname].filter(Boolean).join(' ').trim();
+}
+
+async function approveApplication(appId, req) {
+  const { data: app, error } = await db
+    .from('applications')
+    .select('id, app_number, lname, fname, mname, email, status')
+    .eq('id', appId)
+    .single();
+  if (error || !app) throw new HttpError(404, 'Заяву не знайдено');
+
+  const nowIso = new Date().toISOString();
+  const { error: updErr } = await db
+    .from('applications')
+    .update({ status: 'approved', approved_at: nowIso })
+    .eq('id', appId);
+  if (updErr) throw new HttpError(500, `Не вдалося схвалити заяву: ${updErr.message}`);
+
+  const siteUrl = resolveSiteUrl(req);
+  const mailResult = await sendApplicationApprovedEmail({
+    to: app.email,
+    fullName: formatApplicantName(app),
+    appNumber: app.app_number,
+    siteUrl
+  });
+
+  if (mailResult.sent) {
+    await db
+      .from('applications')
+      .update({ approval_email_sent_at: new Date().toISOString() })
+      .eq('id', appId);
+  }
+
+  return {
+    ok: true,
+    status: 'approved',
+    emailSent: mailResult.sent,
+    emailError: mailResult.error
+  };
+}
+
+async function toggleEntranceTest(appId, body, req) {
+  const enabled = Boolean(body?.enabled);
+  const sendEmail = body?.sendEmail !== false;
+
+  const { data: app, error } = await db
+    .from('applications')
+    .select('id, app_number, lname, fname, mname, email, status, entrance_test_token')
+    .eq('id', appId)
+    .single();
+  if (error || !app) throw new HttpError(404, 'Заяву не знайдено');
+
+  if (enabled && app.status !== 'approved') {
+    throw new HttpError(400, 'Вхідне тестування можна відкрити лише для схваленої заяви');
+  }
+
+  let token = app.entrance_test_token;
+  const nowIso = new Date().toISOString();
+  const updates = { entrance_test_enabled: enabled };
+
+  if (enabled) {
+    if (!token) {
+      token = crypto.randomBytes(24).toString('hex');
+      updates.entrance_test_token = token;
+    }
+    updates.entrance_test_opened_at = nowIso;
+  }
+
+  const { error: updErr } = await db.from('applications').update(updates).eq('id', appId);
+  if (updErr) throw new HttpError(500, `Не вдалося оновити доступ до тесту: ${updErr.message}`);
+
+  const testUrl = token ? `${resolveSiteUrl(req)}/entrance-test/${token}` : null;
+  let mailResult = { sent: false, error: null };
+
+  if (enabled && sendEmail && testUrl) {
+    mailResult = await sendEntranceTestOpenedEmail({
+      to: app.email,
+      fullName: formatApplicantName(app),
+      appNumber: app.app_number,
+      testUrl
+    });
+    if (mailResult.sent) {
+      await db
+        .from('applications')
+        .update({ entrance_test_email_sent_at: new Date().toISOString() })
+        .eq('id', appId);
+    }
+  }
+
+  return {
+    ok: true,
+    enabled,
+    token,
+    testUrl,
+    emailSent: mailResult.sent,
+    emailError: mailResult.error
+  };
+}
+
+async function listEntranceAttempts() {
+  const { data, error } = await db
+    .from('entrance_attempts')
+    .select('*')
+    .order('created_at', { ascending: false });
+  if (error) throw new HttpError(500, `Не вдалося завантажити результати: ${error.message}`);
+  return { ok: true, attempts: data || [] };
+}
+
+async function reviewEntranceAttempt(staff, attemptId, body) {
+  const updates = {
+    open_review_status: body?.status === 'pending' ? 'pending' : 'reviewed',
+    reviewed_by: staff.id,
+    reviewed_at: new Date().toISOString()
+  };
+  if (body?.openScore !== undefined) {
+    if (body.openScore === null || body.openScore === '') {
+      updates.open_score = null;
+    } else {
+      const n = Number(body.openScore);
+      if (!Number.isFinite(n) || n < 0 || n > 100) {
+        throw new HttpError(400, 'Некоректний бал за відкриті питання');
+      }
+      updates.open_score = Math.round(n);
+    }
+  }
+  if (body?.reviewerComment !== undefined) {
+    updates.reviewer_comment = String(body.reviewerComment || '').trim().slice(0, 4000) || null;
+  }
+
+  const { data, error } = await db
+    .from('entrance_attempts')
+    .update(updates)
+    .eq('id', attemptId)
+    .select('*')
+    .single();
+  if (error || !data) throw new HttpError(404, 'Спробу не знайдено');
+  return { ok: true, attempt: data };
+}
+
+async function getEntranceTestByToken(token) {
+  if (!ENTRANCE_TOKEN_RE.test(token)) throw new HttpError(404, 'Посилання на тестування недійсне');
+
+  const { data: app, error } = await db
+    .from('applications')
+    .select('id, app_number, lname, fname, mname, status, entrance_test_enabled, entrance_test_completed_at')
+    .eq('entrance_test_token', token)
+    .single();
+  if (error || !app || app.status !== 'approved') {
+    throw new HttpError(404, 'Посилання на тестування недійсне або заяву не схвалено');
+  }
+
+  const applicant = {
+    name: formatApplicantName(app),
+    appNumber: app.app_number
+  };
+
+  if (!app.entrance_test_enabled) {
+    const { data: lastAttempt } = await db
+      .from('entrance_attempts')
+      .select('id, score, max_auto_score, open_questions_count, open_review_status, open_score, terminated, details, created_at')
+      .eq('application_id', app.id)
+      .order('created_at', { ascending: false })
+      .limit(1)
+      .maybeSingle();
+
+    if (lastAttempt) {
+      return {
+        status: 'completed',
+        applicant,
+        attempt: {
+          id: lastAttempt.id,
+          score: lastAttempt.score,
+          maxAutoScore: lastAttempt.max_auto_score,
+          openQuestionsCount: lastAttempt.open_questions_count,
+          openReviewStatus: lastAttempt.open_review_status,
+          openScore: lastAttempt.open_score,
+          terminated: lastAttempt.terminated,
+          percentage: lastAttempt.details?.percentage ?? Math.round((lastAttempt.score / Math.max(1, lastAttempt.max_auto_score)) * 100),
+          level: lastAttempt.details?.level || null,
+          moduleBreakdown: lastAttempt.details?.moduleBreakdown || [],
+          createdAt: lastAttempt.created_at
+        }
+      };
+    }
+    return { status: 'closed', applicant };
+  }
+
+  const { data: rows, error: qErr } = await db
+    .from('entrance_questions')
+    .select('id, module_id, module_name, topic_name, question_type, sort_order, question, options')
+    .order('sort_order', { ascending: true })
+    .order('id', { ascending: true });
+  if (qErr) throw new HttpError(500, 'Не вдалося завантажити запитання тесту');
+
+  return {
+    status: 'open',
+    applicant,
+    timeLimitSeconds: ENTRANCE_TIME_LIMIT_SECONDS,
+    questions: (rows || []).map(sanitizePublicQuestion)
+  };
+}
+
+async function submitEntranceTestByToken(token, body) {
+  if (!ENTRANCE_TOKEN_RE.test(token)) throw new HttpError(404, 'Посилання на тестування недійсне');
+
+  const { data: app, error } = await db
+    .from('applications')
+    .select('id, app_number, lname, fname, mname, status, entrance_test_enabled')
+    .eq('entrance_test_token', token)
+    .single();
+  if (error || !app || app.status !== 'approved') {
+    throw new HttpError(404, 'Посилання на тестування недійсне або заяву не схвалено');
+  }
+  if (!app.entrance_test_enabled) {
+    throw new HttpError(403, 'Доступ до цього тесту вже закрито або спробу вже використано');
+  }
+
+  const { data: rows, error: qErr } = await db
+    .from('entrance_questions')
+    .select('*')
+    .order('sort_order', { ascending: true })
+    .order('id', { ascending: true });
+  if (qErr || !rows || rows.length === 0) {
+    throw new HttpError(500, 'Не вдалося завантажити еталонні запитання для перевірки');
+  }
+
+  const graded = gradeEntranceSubmission(rows, body?.questions || [], {
+    totalTime: body?.totalTime,
+    tabSwitches: body?.tabSwitches,
+    terminated: body?.terminated
+  });
+
+  const { data: attempt, error: insErr } = await db
+    .from('entrance_attempts')
+    .insert({
+      application_id: app.id,
+      score: graded.score,
+      max_auto_score: graded.maxAutoScore,
+      open_questions_count: graded.openQuestionsCount,
+      open_review_status: graded.openReviewStatus,
+      terminated: graded.terminated,
+      details: graded.details
+    })
+    .select('id, created_at')
+    .single();
+  if (insErr || !attempt) {
+    throw new HttpError(500, `Не вдалося зберегти результат тестування: ${insErr?.message || ''}`);
+  }
+
+  await db
+    .from('applications')
+    .update({
+      entrance_test_enabled: false,
+      entrance_test_completed_at: attempt.created_at
+    })
+    .eq('id', app.id);
+
+  return {
+    ok: true,
+    attempt: {
+      id: attempt.id,
+      score: graded.score,
+      maxAutoScore: graded.maxAutoScore,
+      openQuestionsCount: graded.openQuestionsCount,
+      openReviewStatus: graded.openReviewStatus,
+      percentage: graded.percentage,
+      level: graded.level,
+      terminated: graded.terminated,
+      moduleBreakdown: graded.moduleBreakdown,
+      createdAt: attempt.created_at
+    }
+  };
+}
+
 // --- Router -------------------------------------------------------------------------
 
 const USER_PATH = /^\/api\/admin\/users\/([0-9a-f-]{36})$/i;
+const APP_APPROVE_PATH = /^\/api\/admin\/applications\/([0-9a-f-]{36})\/approve$/i;
+const APP_ENTRANCE_PATH = /^\/api\/admin\/applications\/([0-9a-f-]{36})\/entrance-test$/i;
+const ATTEMPT_REVIEW_PATH = /^\/api\/admin\/entrance-attempts\/([0-9a-f-]{36})\/review$/i;
+const ENTRANCE_GET_PATH = /^\/api\/entrance\/([0-9a-f]{32,64})$/i;
+const ENTRANCE_SUBMIT_PATH = /^\/api\/entrance\/([0-9a-f]{32,64})\/submit$/i;
 
 const server = http.createServer(async (req, res) => {
   try {
@@ -323,6 +624,39 @@ const server = http.createServer(async (req, res) => {
     }
     if (req.method === 'POST' && path === '/api/applications') {
       return send(res, 200, await submitSignedApplication(await readJson(req, APPLICATION_BODY_LIMIT)));
+    }
+
+    // Public token-gated entrance test routes
+    const entranceGetMatch = path.match(ENTRANCE_GET_PATH);
+    if (entranceGetMatch && req.method === 'GET') {
+      return send(res, 200, await getEntranceTestByToken(entranceGetMatch[1]));
+    }
+    const entranceSubmitMatch = path.match(ENTRANCE_SUBMIT_PATH);
+    if (entranceSubmitMatch && req.method === 'POST') {
+      return send(res, 200, await submitEntranceTestByToken(entranceSubmitMatch[1], await readJson(req, 2 * 1024 * 1024)));
+    }
+
+    // Staff entrance test attempts & review
+    if (req.method === 'GET' && path === '/api/admin/entrance-attempts') {
+      await requireStaff(req);
+      return send(res, 200, await listEntranceAttempts());
+    }
+    const reviewMatch = path.match(ATTEMPT_REVIEW_PATH);
+    if (reviewMatch && req.method === 'PATCH') {
+      const staff = await requireStaff(req);
+      return send(res, 200, await reviewEntranceAttempt(staff, reviewMatch[1], await readJson(req)));
+    }
+
+    // Admin application approval & entrance test access
+    const approveMatch = path.match(APP_APPROVE_PATH);
+    if (approveMatch && req.method === 'POST') {
+      await requireAdmin(req);
+      return send(res, 200, await approveApplication(approveMatch[1], req));
+    }
+    const appEntranceMatch = path.match(APP_ENTRANCE_PATH);
+    if (appEntranceMatch && req.method === 'POST') {
+      await requireAdmin(req);
+      return send(res, 200, await toggleEntranceTest(appEntranceMatch[1], await readJson(req), req));
     }
 
     if (req.method === 'POST' && path === '/api/admin/users') {

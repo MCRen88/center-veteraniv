@@ -1,7 +1,9 @@
 import React, { useState, useEffect } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { useAppContext, type Role, type Question, type Case, type RegistryItem, type Application, type User, type TestScore } from '../context/AppContext';
-import type { SignatureDetails, UploadedDocument } from '../lib/database.types';
+import type { SignatureDetails, UploadedDocument, EntranceAttemptRow } from '../lib/database.types';
+import { apiRequest } from '../lib/api';
+import { EntranceAttemptModal } from './admin/EntranceAttemptModal';
 import type { QuestionResult } from '../utils/testAnalytics';
 import { generatePassword } from '../utils/password';
 import forge from 'node-forge';
@@ -35,6 +37,8 @@ export const AdminDashboard: React.FC = () => {
     addCase,
     updateCase,
     deleteCase,
+    approveApplication,
+    toggleEntranceTest,
     updateApplicationStatus,
     deleteApplication,
     addRegistryItem,
@@ -52,6 +56,19 @@ export const AdminDashboard: React.FC = () => {
   const [deleteAppStep, setDeleteAppStep] = useState<1 | 2>(1);
   const [deleteAppConfirmText, setDeleteAppConfirmText] = useState('');
   const [isDeletingApp, setIsDeletingApp] = useState(false);
+
+  // Entrance testing attempts & modal state
+  const [entranceAttempts, setEntranceAttempts] = useState<EntranceAttemptRow[]>([]);
+  const [viewingEntrance, setViewingEntrance] = useState<{ app: Application; attempt: EntranceAttemptRow } | null>(null);
+  const [entranceBusyId, setEntranceBusyId] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (activeTab === 'applications' && (state.currentUser?.role === 'admin' || state.currentUser?.role === 'teacher')) {
+      apiRequest<{ ok: boolean; attempts: EntranceAttemptRow[] }>('/admin/entrance-attempts', 'GET')
+        .then((res) => setEntranceAttempts(res.attempts || []))
+        .catch((err) => console.error('Failed to load entrance attempts:', err));
+    }
+  }, [activeTab, state.currentUser?.role]);
 
   // Case Modal State
   const [isCaseModalOpen, setIsCaseModalOpen] = useState(false);
@@ -250,9 +267,14 @@ export const AdminDashboard: React.FC = () => {
   };
 
   const handleApproveApp = async (app: Application) => {
-    if (confirm(`Схвалити заяву ${app.app_number}?`)) {
-      await updateApplicationStatus(app.id, 'approved');
-      if (confirm(`Заяву схвалено! Бажаєте перейти до створення користувача для ${app.fname} ${app.lname}?`)) {
+    if (!confirm(`Схвалити заяву ${app.app_number} та надіслати кандидату сповіщення на ${app.email}?`)) return;
+    setEntranceBusyId(app.id);
+    try {
+      const res = await approveApplication(app.id);
+      const mailNote = res.emailSent
+        ? `Сповіщення про схвалення надіслано на ${app.email}.`
+        : `Заяву схвалено, але лист не надіслано (${res.emailError || 'SMTP не налаштовано'}).`;
+      if (confirm(`${mailNote}\n\nБажаєте також перейти до створення облікового запису для ${app.fname} ${app.lname}?`)) {
         setNewUser({
           name: `${app.lname} ${app.fname} ${app.mname || ''}`.trim(),
           email: app.email,
@@ -261,6 +283,59 @@ export const AdminDashboard: React.FC = () => {
         });
         setActiveTab('users');
       }
+    } catch (err: unknown) {
+      alert(err instanceof Error ? err.message : 'Не вдалося схвалити заяву');
+    } finally {
+      setEntranceBusyId(null);
+    }
+  };
+
+  const handleOpenEntranceTest = async (app: Application, sendEmail = true) => {
+    const promptText = sendEmail
+      ? `Відкрити вхідне тестування для ${app.lname} ${app.fname} (${app.app_number}) та надіслати лист із посиланням на ${app.email}?`
+      : `Відкрити вхідне тестування для ${app.lname} ${app.fname} без надсилання листа?`;
+    if (!confirm(promptText)) return;
+    setEntranceBusyId(app.id);
+    try {
+      const res = await toggleEntranceTest(app.id, true, sendEmail);
+      const linkLine = res.testUrl ? `\nПосилання: ${res.testUrl}` : '';
+      if (sendEmail) {
+        alert(
+          res.emailSent
+            ? `Доступ до вхідного тестування відкрито! Лист із посиланням надіслано на ${app.email}.${linkLine}`
+            : `Доступ до вхідного тестування відкрито, але лист не надіслано (${res.emailError || 'SMTP не налаштовано'}).${linkLine}`
+        );
+      } else {
+        alert(`Доступ до вхідного тестування відкрито.${linkLine}`);
+      }
+    } catch (err: unknown) {
+      alert(err instanceof Error ? err.message : 'Не вдалося відкрити вхідне тестування');
+    } finally {
+      setEntranceBusyId(null);
+    }
+  };
+
+  const handleCloseEntranceTest = async (app: Application) => {
+    if (!confirm(`Закрити доступ до вхідного тестування для заяви ${app.app_number}?`)) return;
+    setEntranceBusyId(app.id);
+    try {
+      await toggleEntranceTest(app.id, false, false);
+      alert('Доступ до вхідного тестування закрито.');
+    } catch (err: unknown) {
+      alert(err instanceof Error ? err.message : 'Не вдалося закрити доступ');
+    } finally {
+      setEntranceBusyId(null);
+    }
+  };
+
+  const copyEntranceLink = async (app: Application) => {
+    if (!app.entrance_test_token) return;
+    const url = `${window.location.origin}/entrance-test/${app.entrance_test_token}`;
+    try {
+      await navigator.clipboard.writeText(url);
+      alert(`Посилання скопійовано:\n${url}`);
+    } catch {
+      window.prompt('Скопіюйте посилання на вхідне тестування:', url);
     }
   };
 
@@ -1360,16 +1435,20 @@ export const AdminDashboard: React.FC = () => {
                     <th>Освіта</th>
                     <th>Стаж (р.)</th>
                     <th>Статус</th>
+                    <th>Вхідне тестування</th>
                     <th style={{ textAlign: 'center' }}>Дії</th>
                   </tr>
                 </thead>
                 <tbody>
                   {(state.applications || []).length === 0 ? (
                     <tr>
-                      <td colSpan={7} style={{ textAlign: 'center', color: '#999', padding: '20px' }}>Заяви відсутні</td>
+                      <td colSpan={8} style={{ textAlign: 'center', color: '#999', padding: '20px' }}>Заяви відсутні</td>
                     </tr>
                   ) : (
-                    (state.applications || []).map(app => (
+                    (state.applications || []).map(app => {
+                      const latestAttempt = entranceAttempts.find((a) => a.application_id === app.id);
+                      const isBusy = entranceBusyId === app.id;
+                      return (
                       <tr key={app.id}>
                         <td><strong>{app.app_number}</strong></td>
                         <td>{app.lname} {app.fname} {app.mname}</td>
@@ -1386,6 +1465,42 @@ export const AdminDashboard: React.FC = () => {
                           }}>
                             {app.status === 'approved' ? 'Схвалено' : app.status === 'rejected' ? 'Відхилено' : 'Очікує'}
                           </span>
+                          {app.approval_email_sent_at && (
+                            <div className="text-muted" style={{ fontSize: '11px', marginTop: '3px' }} title={`Лист про схвалення надіслано ${new Date(app.approval_email_sent_at).toLocaleString('uk-UA')}`}>
+                              ✉️ Лист надіслано
+                            </div>
+                          )}
+                        </td>
+                        <td>
+                          {app.status !== 'approved' ? (
+                            <span className="text-muted" style={{ fontSize: '12px' }}>—</span>
+                          ) : (
+                            <div style={{ display: 'flex', flexDirection: 'column', gap: '4px', alignItems: 'flex-start' }}>
+                              {app.entrance_test_enabled ? (
+                                <span className="badge" style={{ background: '#2980b9', color: '#fff', padding: '3px 8px', borderRadius: '4px', fontSize: '11px' }}>
+                                  🔓 Відкрито
+                                </span>
+                              ) : latestAttempt ? (
+                                <span className="badge" style={{ background: latestAttempt.terminated ? '#e74c3c' : '#27ae60', color: '#fff', padding: '3px 8px', borderRadius: '4px', fontSize: '11px' }}>
+                                  {latestAttempt.terminated ? '⚠️ Анульовано' : `✓ ${latestAttempt.score}/${latestAttempt.max_auto_score}`}
+                                </span>
+                              ) : (
+                                <span className="badge" style={{ background: '#95a5a6', color: '#fff', padding: '3px 8px', borderRadius: '4px', fontSize: '11px' }}>
+                                  🔒 Закрито
+                                </span>
+                              )}
+                              {latestAttempt && latestAttempt.open_review_status === 'pending' && (
+                                <span style={{ fontSize: '11px', color: '#d97706', fontWeight: 'bold' }}>
+                                  ⏳ Кейси на перевірці
+                                </span>
+                              )}
+                              {latestAttempt && latestAttempt.open_review_status === 'reviewed' && (
+                                <span style={{ fontSize: '11px', color: '#27ae60' }}>
+                                  ✓ Кейси перевірено{latestAttempt.open_score !== null ? ` (${latestAttempt.open_score} б.)` : ''}
+                                </span>
+                              )}
+                            </div>
+                          )}
                         </td>
                         <td style={{ textAlign: 'center', whiteSpace: 'nowrap' }}>
                           <button 
@@ -1400,6 +1515,7 @@ export const AdminDashboard: React.FC = () => {
                               <button 
                                 className="btn btn-outline" 
                                 style={{ padding: '4px 8px', fontSize: '12px', color: '#2ecc71', borderColor: '#2ecc71', marginRight: '5px' }}
+                                disabled={isBusy}
                                 onClick={() => handleApproveApp(app)}
                               >
                                 ✓ Схвалити
@@ -1407,10 +1523,65 @@ export const AdminDashboard: React.FC = () => {
                               <button 
                                 className="btn btn-outline" 
                                 style={{ padding: '4px 8px', fontSize: '12px', color: '#e74c3c', borderColor: '#e74c3c', marginRight: '5px' }}
+                                disabled={isBusy}
                                 onClick={() => handleRejectApp(app.id)}
                               >
                                 ✗ Відхилити
                               </button>
+                            </>
+                          )}
+                          {app.status === 'approved' && (
+                            <>
+                              {!app.entrance_test_enabled ? (
+                                <button
+                                  className="btn btn-outline"
+                                  style={{ padding: '4px 8px', fontSize: '12px', color: '#2980b9', borderColor: '#2980b9', marginRight: '5px' }}
+                                  disabled={isBusy}
+                                  onClick={() => handleOpenEntranceTest(app, true)}
+                                  title="Відкрити вхідний тест і надіслати лист із посиланням"
+                                >
+                                  🔓 Відкрити тест
+                                </button>
+                              ) : (
+                                <>
+                                  <button
+                                    className="btn btn-outline"
+                                    style={{ padding: '4px 8px', fontSize: '12px', marginRight: '5px' }}
+                                    onClick={() => copyEntranceLink(app)}
+                                    title="Скопіювати персональне посилання на тест"
+                                  >
+                                    📋 Посилання
+                                  </button>
+                                  <button
+                                    className="btn btn-outline"
+                                    style={{ padding: '4px 8px', fontSize: '12px', color: '#2980b9', borderColor: '#2980b9', marginRight: '5px' }}
+                                    disabled={isBusy}
+                                    onClick={() => handleOpenEntranceTest(app, true)}
+                                    title="Надіслати лист із посиланням ще раз"
+                                  >
+                                    ✉️ Лист
+                                  </button>
+                                  <button
+                                    className="btn btn-outline"
+                                    style={{ padding: '4px 8px', fontSize: '12px', color: '#e67e22', borderColor: '#e67e22', marginRight: '5px' }}
+                                    disabled={isBusy}
+                                    onClick={() => handleCloseEntranceTest(app)}
+                                    title="Закрити доступ до вхідного тесту"
+                                  >
+                                    🔒 Закрити
+                                  </button>
+                                </>
+                              )}
+                              {latestAttempt && (
+                                <button
+                                  className="btn btn-outline"
+                                  style={{ padding: '4px 8px', fontSize: '12px', color: '#27ae60', borderColor: '#27ae60', marginRight: '5px' }}
+                                  onClick={() => setViewingEntrance({ app, attempt: latestAttempt })}
+                                  title="Переглянути результати вхідного тесту та оцінити відкриті кейси"
+                                >
+                                  📊 Результати
+                                </button>
+                              )}
                             </>
                           )}
                           <button 
@@ -1423,7 +1594,8 @@ export const AdminDashboard: React.FC = () => {
                           </button>
                         </td>
                       </tr>
-                    ))
+                    );
+                    })
                   )}
                 </tbody>
               </table>
@@ -2274,6 +2446,19 @@ export const AdminDashboard: React.FC = () => {
             </div>
           </div>
         </div>
+      )}
+
+      {/* Entrance test results & open-cases review modal */}
+      {viewingEntrance && (
+        <EntranceAttemptModal
+          application={viewingEntrance.app}
+          attempt={viewingEntrance.attempt}
+          onClose={() => setViewingEntrance(null)}
+          onReviewed={(updated) => {
+            setEntranceAttempts((prev) => prev.map((a) => (a.id === updated.id ? updated : a)));
+            setViewingEntrance((prev) => (prev ? { ...prev, attempt: updated } : null));
+          }}
+        />
       )}
 
       {/* Add / Edit Case Modal */}

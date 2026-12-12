@@ -91,6 +91,15 @@ interface AppContextType {
   // User Actions
   saveTestScore: (score: Omit<TestScore, 'id' | 'created_at' | 'user_id'> & { details?: TestDetails }) => Promise<TestScore | null>;
   loadApplicationDetails: (id: string) => Promise<Application | null>;
+  approveApplication: (id: string) => Promise<{ ok: boolean; emailSent: boolean; emailError?: string | null }>;
+  toggleEntranceTest: (id: string, enabled: boolean, sendEmail?: boolean) => Promise<{
+    ok: boolean;
+    enabled: boolean;
+    token?: string | null;
+    testUrl?: string | null;
+    emailSent: boolean;
+    emailError?: string | null;
+  }>;
   updateApplicationStatus: (id: string, status: 'pending' | 'approved' | 'rejected') => Promise<void>;
   deleteApplication: (id: string) => Promise<boolean>;
   // Admin Test Mgmt
@@ -122,7 +131,7 @@ const ONLINE_MS = 2 * 60 * 1000;
 const AWAY_MS = 5 * 60 * 1000;
 
 // Application list columns: signature_details (with uploaded scans) is loaded per application.
-const APPLICATION_LIST_COLUMNS = 'id, app_number, lname, fname, mname, birthdate, passport, phone, email, level, education, experience, status, created_at, email_verified';
+const APPLICATION_LIST_COLUMNS = 'id, app_number, lname, fname, mname, birthdate, passport, phone, email, level, education, experience, status, created_at, email_verified, approved_at, approval_email_sent_at, entrance_test_enabled, entrance_test_token, entrance_test_opened_at, entrance_test_email_sent_at, entrance_test_completed_at';
 
 // Raw database rows as returned by PostgREST (snake_case).
 interface QuestionRow {
@@ -575,6 +584,32 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     return data as Application;
   };
 
+  const approveApplication = async (id: string) => {
+    const res = await apiRequest<{ ok: boolean; emailSent: boolean; emailError?: string | null }>(
+      `/admin/applications/${id}/approve`,
+      'POST'
+    );
+    await fetchData();
+    return res;
+  };
+
+  const toggleEntranceTest = async (id: string, enabled: boolean, sendEmail = true) => {
+    const res = await apiRequest<{
+      ok: boolean;
+      enabled: boolean;
+      token?: string | null;
+      testUrl?: string | null;
+      emailSent: boolean;
+      emailError?: string | null;
+    }>(
+      `/admin/applications/${id}/entrance-test`,
+      'POST',
+      { enabled, sendEmail }
+    );
+    await fetchData();
+    return res;
+  };
+
   const updateApplicationStatus = async (id: string, status: 'pending' | 'approved' | 'rejected') => {
     const { error } = await supabase.from('applications').update({ status }).eq('id', id);
     if (error) {
@@ -739,7 +774,9 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       grantTestPermission, 
       impersonateUser, 
       stopImpersonating, 
-      saveTestScore, 
+      saveTestScore,
+      approveApplication,
+      toggleEntranceTest,
       updateApplicationStatus, 
       deleteApplication,
       addQuestion, 

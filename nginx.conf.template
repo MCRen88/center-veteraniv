@@ -19,6 +19,7 @@ limit_req_zone $binary_remote_addr zone=lms_auth:10m  rate=30r/m;
 limit_req_zone $binary_remote_addr zone=lms_admin:10m rate=60r/m;
 limit_req_zone $binary_remote_addr zone=lms_apply:10m rate=6r/m;
 limit_req_zone $binary_remote_addr zone=lms_verify:10m rate=10r/m;
+limit_req_zone $binary_remote_addr zone=lms_entrance:10m rate=30r/m;
 
 # HTTP -> HTTPS
 server {
@@ -112,6 +113,15 @@ server {
         limit_req zone=lms_verify burst=5 nodelay;
         client_max_body_size 30m;
         proxy_read_timeout 180s;
+        proxy_pass http://127.0.0.1:54474;
+        proxy_set_header Host $host;
+        proxy_set_header X-Real-IP $remote_addr;
+    }
+
+    # Server-side api service: token-gated entrance testing for approved applicants.
+    location ^~ /api/entrance/ {
+        limit_req zone=lms_entrance burst=15 nodelay;
+        client_max_body_size 3m;
         proxy_pass http://127.0.0.1:54474;
         proxy_set_header Host $host;
         proxy_set_header X-Real-IP $remote_addr;
