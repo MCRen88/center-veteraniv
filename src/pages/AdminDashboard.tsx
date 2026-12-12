@@ -19,6 +19,7 @@ import {
 import { VisitsTab } from './admin/VisitsTab';
 import { AnalyticsTab } from './admin/AnalyticsTab';
 import { VerifyKepTab } from './admin/VerifyKepTab';
+import { TestAccessTab } from './admin/TestAccessTab';
 import { getBehaviorProfile } from '../utils/testAnalytics';
 import { supabase } from '../lib/supabase';
 
@@ -48,7 +49,7 @@ export const AdminDashboard: React.FC = () => {
     loadApplicationDetails
   } = useAppContext();
   const navigate = useNavigate();
-  const [activeTab, setActiveTab] = useState<'users' | 'visits' | 'applications' | 'tests' | 'registry' | 'analytics' | 'kep'>('users');
+  const [activeTab, setActiveTab] = useState<'users' | 'visits' | 'applications' | 'access' | 'tests' | 'registry' | 'analytics' | 'kep'>('users');
   const [testsSubTab, setTestsSubTab] = useState<'questions' | 'cases'>('questions');
 
   // Two-step application delete states
@@ -61,9 +62,10 @@ export const AdminDashboard: React.FC = () => {
   const [entranceAttempts, setEntranceAttempts] = useState<EntranceAttemptRow[]>([]);
   const [viewingEntrance, setViewingEntrance] = useState<{ app: Application; attempt: EntranceAttemptRow } | null>(null);
   const [entranceBusyId, setEntranceBusyId] = useState<string | null>(null);
+  const [permissionBusyId, setPermissionBusyId] = useState<string | null>(null);
 
   useEffect(() => {
-    if (activeTab === 'applications' && (state.currentUser?.role === 'admin' || state.currentUser?.role === 'teacher')) {
+    if (activeTab === 'access' && (state.currentUser?.role === 'admin' || state.currentUser?.role === 'teacher')) {
       apiRequest<{ ok: boolean; attempts: EntranceAttemptRow[] }>('/admin/entrance-attempts', 'GET')
         .then((res) => setEntranceAttempts(res.attempts || []))
         .catch((err) => console.error('Failed to load entrance attempts:', err));
@@ -337,6 +339,33 @@ export const AdminDashboard: React.FC = () => {
     } catch {
       window.prompt('Скопіюйте посилання на вхідне тестування:', url);
     }
+  };
+
+  const handleToggleFinalPermission = async (user: User) => {
+    const action = user.testPermission ? 'Закрити' : 'Надати';
+    if (!confirm(`${action} допуск до вихідного тесту для ${user.name}?`)) return;
+    setPermissionBusyId(user.id);
+    try {
+      await grantTestPermission(user.id, !user.testPermission);
+    } finally {
+      setPermissionBusyId(null);
+    }
+  };
+
+  const handleCreateAccountFromApp = (app: Application) => {
+    setNewUser({
+      name: `${app.lname} ${app.fname} ${app.mname || ''}`.trim(),
+      email: app.email,
+      password: generatePassword(),
+      role: 'user'
+    });
+    setActiveTab('users');
+  };
+
+  const openUserProfile = (user: User) => {
+    setViewingUserAnalyticsId(user.id);
+    setSelectedAttemptId(user.testScores && user.testScores.length > 0 ? user.testScores[0].id : null);
+    setActiveTab('users');
   };
 
   const handleRejectApp = async (id: string) => {
@@ -733,20 +762,18 @@ export const AdminDashboard: React.FC = () => {
               {viewingUser.role === 'user' && (
                 <div className="d-flex align-items-center" style={{ gap: '15px', background: '#f8fafd', padding: '12px 20px', borderRadius: '8px', border: '1px solid #e1e8ed' }}>
                   <div>
-                    <span className="text-muted" style={{ fontSize: '11px', display: 'block' }}>Поточний допуск</span>
+                    <span className="text-muted" style={{ fontSize: '11px', display: 'block' }}>Допуск до вихідного тесту</span>
                     <span style={{ fontWeight: 'bold', color: viewingUser.testPermission ? '#2ecc71' : '#e74c3c' }}>
                       {viewingUser.testPermission ? '✅ Допущено' : '❌ Заборонено'}
                     </span>
                   </div>
-                  {isAdmin && (
-                    <button 
-                      className="btn btn-primary" 
-                      style={{ padding: '6px 12px', fontSize: '13px', background: viewingUser.testPermission ? '#e74c3c' : '#2ecc71', borderColor: viewingUser.testPermission ? '#e74c3c' : '#2ecc71' }}
-                      onClick={() => grantTestPermission(viewingUser.id, !viewingUser.testPermission)}
-                    >
-                      {viewingUser.testPermission ? 'Блокувати' : 'Надати допуск'}
-                    </button>
-                  )}
+                  <button
+                    className="btn btn-outline"
+                    style={{ padding: '6px 12px', fontSize: '13px' }}
+                    onClick={() => { setViewingUserAnalyticsId(null); setActiveTab('access'); }}
+                  >
+                    Керувати допуском
+                  </button>
                 </div>
               )}
               {isAdmin && viewingUser.id !== currentUser.id && (
@@ -1049,6 +1076,9 @@ export const AdminDashboard: React.FC = () => {
           <div className={`admin-tab ${activeTab === 'applications' ? 'active' : ''}`} onClick={() => setActiveTab('applications')}>
             Заяви про присвоєння/підтвердження ({(state.applications || []).length})
           </div>
+          <div className={`admin-tab ${activeTab === 'access' ? 'active' : ''}`} onClick={() => setActiveTab('access')}>
+            Допуск до тестування
+          </div>
           {isAdmin && (
             <div className={`admin-tab ${activeTab === 'registry' ? 'active' : ''}`} onClick={() => setActiveTab('registry')}>
               Реєстр сертифікатів ({(state.registry || []).length})
@@ -1137,7 +1167,6 @@ export const AdminDashboard: React.FC = () => {
                       <th>Роль</th>
                       <th>Статус / Останній візит</th>
                       <th style={{ textAlign: 'center' }}>Тести (спроб)</th>
-                      <th>Допуск</th>
                       {isAdmin && <th style={{ textAlign: 'center' }}>Дії</th>}
                     </tr>
                   </thead>
@@ -1250,26 +1279,6 @@ export const AdminDashboard: React.FC = () => {
                             }}>
                               {(u.testScores || []).length}
                             </span>
-                          </td>
-                          <td>
-                            {u.role === 'user' ? (
-                              <div className="d-flex align-items-center" style={{ gap: '10px' }}>
-                                <span style={{ color: u.testPermission ? '#2ecc71' : '#e74c3c', fontWeight: 'bold' }}>
-                                  {u.testPermission ? 'Допущено' : 'Заборонено'}
-                                </span>
-                                {isAdmin && (
-                                  <button 
-                                    className="btn btn-outline" 
-                                    style={{ padding: '4px 8px', fontSize: '12px' }}
-                                    onClick={() => grantTestPermission(u.id, !u.testPermission)}
-                                  >
-                                    {u.testPermission ? 'Блок' : 'Допуск'}
-                                  </button>
-                                )}
-                              </div>
-                            ) : (
-                              <span style={{ color: '#999', fontSize: '12px' }}>Не застосовується</span>
-                            )}
                           </td>
                           {isAdmin && (
                             <td style={{ textAlign: 'center', whiteSpace: 'nowrap' }}>
@@ -1423,7 +1432,7 @@ export const AdminDashboard: React.FC = () => {
           <div className="card">
             <h4 className="mb-3">Заяви про присвоєння та/або підтвердження кваліфікації ({(state.applications || []).length})</h4>
             <p className="text-muted" style={{ fontSize: '13.5px', marginBottom: '20px' }}>
-              Офіційний перелік поданих здобувачами заяв про присвоєння та/або підтвердження професійної кваліфікації. Ви можете перевірити накладений КЕП, додані документи, схвалити або відхилити заяву.
+              Офіційний перелік поданих здобувачами заяв про присвоєння та/або підтвердження професійної кваліфікації. Ви можете перевірити накладений КЕП, додані документи, схвалити або відхилити заяву. Вхідне тестування та допуск до вихідного тесту — у вкладці «Допуск до тестування».
             </p>
             <div style={{ overflowX: 'auto' }}>
               <table className="data-table">
@@ -1435,18 +1444,16 @@ export const AdminDashboard: React.FC = () => {
                     <th>Освіта</th>
                     <th>Стаж (р.)</th>
                     <th>Статус</th>
-                    <th>Вхідне тестування</th>
                     <th style={{ textAlign: 'center' }}>Дії</th>
                   </tr>
                 </thead>
                 <tbody>
                   {(state.applications || []).length === 0 ? (
                     <tr>
-                      <td colSpan={8} style={{ textAlign: 'center', color: '#999', padding: '20px' }}>Заяви відсутні</td>
+                      <td colSpan={7} style={{ textAlign: 'center', color: '#999', padding: '20px' }}>Заяви відсутні</td>
                     </tr>
                   ) : (
                     (state.applications || []).map(app => {
-                      const latestAttempt = entranceAttempts.find((a) => a.application_id === app.id);
                       const isBusy = entranceBusyId === app.id;
                       return (
                       <tr key={app.id}>
@@ -1468,37 +1475,6 @@ export const AdminDashboard: React.FC = () => {
                           {app.approval_email_sent_at && (
                             <div className="text-muted" style={{ fontSize: '11px', marginTop: '3px' }} title={`Лист про схвалення надіслано ${new Date(app.approval_email_sent_at).toLocaleString('uk-UA')}`}>
                               ✉️ Лист надіслано
-                            </div>
-                          )}
-                        </td>
-                        <td>
-                          {app.status !== 'approved' ? (
-                            <span className="text-muted" style={{ fontSize: '12px' }}>—</span>
-                          ) : (
-                            <div style={{ display: 'flex', flexDirection: 'column', gap: '4px', alignItems: 'flex-start' }}>
-                              {app.entrance_test_enabled ? (
-                                <span className="badge" style={{ background: '#2980b9', color: '#fff', padding: '3px 8px', borderRadius: '4px', fontSize: '11px' }}>
-                                  🔓 Відкрито
-                                </span>
-                              ) : latestAttempt ? (
-                                <span className="badge" style={{ background: latestAttempt.terminated ? '#e74c3c' : '#27ae60', color: '#fff', padding: '3px 8px', borderRadius: '4px', fontSize: '11px' }}>
-                                  {latestAttempt.terminated ? '⚠️ Анульовано' : `✓ ${latestAttempt.score}/${latestAttempt.max_auto_score}`}
-                                </span>
-                              ) : (
-                                <span className="badge" style={{ background: '#95a5a6', color: '#fff', padding: '3px 8px', borderRadius: '4px', fontSize: '11px' }}>
-                                  🔒 Закрито
-                                </span>
-                              )}
-                              {latestAttempt && latestAttempt.open_review_status === 'pending' && (
-                                <span style={{ fontSize: '11px', color: '#d97706', fontWeight: 'bold' }}>
-                                  ⏳ Кейси на перевірці
-                                </span>
-                              )}
-                              {latestAttempt && latestAttempt.open_review_status === 'reviewed' && (
-                                <span style={{ fontSize: '11px', color: '#27ae60' }}>
-                                  ✓ Кейси перевірено{latestAttempt.open_score !== null ? ` (${latestAttempt.open_score} б.)` : ''}
-                                </span>
-                              )}
                             </div>
                           )}
                         </td>
@@ -1531,58 +1507,14 @@ export const AdminDashboard: React.FC = () => {
                             </>
                           )}
                           {app.status === 'approved' && (
-                            <>
-                              {!app.entrance_test_enabled ? (
-                                <button
-                                  className="btn btn-outline"
-                                  style={{ padding: '4px 8px', fontSize: '12px', color: '#2980b9', borderColor: '#2980b9', marginRight: '5px' }}
-                                  disabled={isBusy}
-                                  onClick={() => handleOpenEntranceTest(app, true)}
-                                  title="Відкрити вхідний тест і надіслати лист із посиланням"
-                                >
-                                  🔓 Відкрити тест
-                                </button>
-                              ) : (
-                                <>
-                                  <button
-                                    className="btn btn-outline"
-                                    style={{ padding: '4px 8px', fontSize: '12px', marginRight: '5px' }}
-                                    onClick={() => copyEntranceLink(app)}
-                                    title="Скопіювати персональне посилання на тест"
-                                  >
-                                    📋 Посилання
-                                  </button>
-                                  <button
-                                    className="btn btn-outline"
-                                    style={{ padding: '4px 8px', fontSize: '12px', color: '#2980b9', borderColor: '#2980b9', marginRight: '5px' }}
-                                    disabled={isBusy}
-                                    onClick={() => handleOpenEntranceTest(app, true)}
-                                    title="Надіслати лист із посиланням ще раз"
-                                  >
-                                    ✉️ Лист
-                                  </button>
-                                  <button
-                                    className="btn btn-outline"
-                                    style={{ padding: '4px 8px', fontSize: '12px', color: '#e67e22', borderColor: '#e67e22', marginRight: '5px' }}
-                                    disabled={isBusy}
-                                    onClick={() => handleCloseEntranceTest(app)}
-                                    title="Закрити доступ до вхідного тесту"
-                                  >
-                                    🔒 Закрити
-                                  </button>
-                                </>
-                              )}
-                              {latestAttempt && (
-                                <button
-                                  className="btn btn-outline"
-                                  style={{ padding: '4px 8px', fontSize: '12px', color: '#27ae60', borderColor: '#27ae60', marginRight: '5px' }}
-                                  onClick={() => setViewingEntrance({ app, attempt: latestAttempt })}
-                                  title="Переглянути результати вхідного тесту та оцінити відкриті кейси"
-                                >
-                                  📊 Результати
-                                </button>
-                              )}
-                            </>
+                            <button
+                              className="btn btn-outline"
+                              style={{ padding: '4px 8px', fontSize: '12px', color: '#2980b9', borderColor: '#2980b9', marginRight: '5px' }}
+                              onClick={() => setActiveTab('access')}
+                              title="Вхідне тестування та допуск до вихідного тесту"
+                            >
+                              🎯 Тестування
+                            </button>
                           )}
                           <button 
                             className="btn btn-outline" 
@@ -1601,6 +1533,24 @@ export const AdminDashboard: React.FC = () => {
               </table>
             </div>
           </div>
+        )}
+
+        {activeTab === 'access' && (
+          <TestAccessTab
+            applications={state.applications || []}
+            users={state.users || []}
+            entranceAttempts={entranceAttempts}
+            isAdmin={isAdmin}
+            busyAppId={entranceBusyId}
+            busyUserId={permissionBusyId}
+            onOpenEntrance={(app) => handleOpenEntranceTest(app, true)}
+            onCloseEntrance={handleCloseEntranceTest}
+            onCopyEntranceLink={copyEntranceLink}
+            onViewEntranceResults={(app, attempt) => setViewingEntrance({ app, attempt })}
+            onToggleFinal={handleToggleFinalPermission}
+            onCreateAccount={handleCreateAccountFromApp}
+            onViewUser={openUserProfile}
+          />
         )}
 
         {/* REGISTRY TAB */}
@@ -1798,12 +1748,6 @@ export const AdminDashboard: React.FC = () => {
                   <option value="admin">Адміністратор</option>
                 </select>
               </div>
-              {editForm.role === 'user' && (
-                <div className="form-group" style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
-                  <input type="checkbox" id="editTestPermission" checked={editForm.testPermission} onChange={e => setEditForm({...editForm, testPermission: e.target.checked})} />
-                  <label htmlFor="editTestPermission" className="form-label mb-0" style={{ cursor: 'pointer' }}>Дозволити тестування</label>
-                </div>
-              )}
               <div className="d-flex justify-content-end" style={{ gap: '10px', marginTop: '20px' }}>
                 <button type="button" className="btn btn-outline" onClick={() => setEditingUser(null)}>Скасувати</button>
                 <button type="submit" className="btn btn-primary">Зберегти</button>
