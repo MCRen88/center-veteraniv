@@ -34,6 +34,9 @@ docker compose up -d --build
 # Wait until PostgREST has its schema cache and Kong reaches GoTrue.
 ./scripts/wait-stack.sh 180
 
+# The api container must start and answer /api/health (otherwise nginx returns 502 on /api/*).
+./scripts/check-api.sh 60
+
 # Access rules must hold after every deploy.
 ./scripts/check-rls.sh
 
